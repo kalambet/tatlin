@@ -25,6 +25,7 @@ xcuserdata/
 # (anchored to repo root so it does NOT match Sources/TatlinKit/Models/)
 /Models/
 /eval/audio/
+/build/model-pilot/
 *.wav
 *.caf
 *.mlmodelc

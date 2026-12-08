@@ -1,0 +1,11 @@
+{
+  "clip": "example-clip.wav",
+  "channel": "in-person mono 16 kHz",
+  "scoredIntervalSeconds": [0, 1],
+  "reference": [
+    {"id": "w1", "text": "Go", "start": 0.0, "end": 0.4, "speaker": "A"},
+    {"id": "w2", "text": "now.", "start": 0.6, "end": 1.0, "speaker": "B"}
+  ],
+  "reviewedSpeakerMap": {"S1": "A", "S2": "B"},
+  "provenance": "Hand-worked schema example for the replay check"
+}
