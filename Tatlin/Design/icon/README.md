@@ -1,4 +1,10 @@
-# Tatlin app icon — parametric master
+# Tatlin icon artwork
+
+## Current Mac app icon
+
+Debug and Release use [TatlinGlass.icon](../../Tatlin/TatlinGlass.icon). Open it in Icon Composer to edit the two SVG layers and the Light and Dark palettes. The spiral receives the glass treatment and the tower supports use a matte finish. macOS selects the appearance.
+
+## Original tower and menu-bar artwork
 
 The icon is **authored as code** (parametric SVG of Tatlin's *Monument to the Third
 International* — a leaning double-helix truss cone), not drawn by hand. This keeps the
@@ -8,7 +14,7 @@ geometry exact and lets us re-render at any size on demand.
 
 | File | Role |
 |------|------|
-| `gen5.py` | **Current generator** — lead candidate. Edit this to iterate the design. |
+| `gen5.py` | Generator for the original tower design. |
 | `icon5.svg` / `icon5_512.png` | Lead candidate output (constructivist red + black on cream). |
 | `gen.py`…`gen4.py`, `icon*.svg/png` | Earlier iterations, kept for history. |
 
@@ -21,7 +27,7 @@ rsvg-convert -w 1024 -h 1024 icon5.svg -o out.png # SVG -> PNG at any size
 # iconutil    : .iconset -> .icns
 ```
 
-## Regenerate the shipped assets
+## Regenerate legacy and menu-bar assets
 
 `tower.py` emits the per-slot SVG variants; render them into the catalog with:
 
@@ -44,10 +50,3 @@ AC=../../Tatlin/Assets.xcassets
       `MenuBarTowerRecording` imagesets (`template-rendering-intent: template`),
       driving `AppModel.menuBarIcon`. Processing state keeps SF Symbol `hourglass`.
 - [x] Verified: `BUILD SUCCEEDED`, no asset warnings; compiled `AppIcon.icns` confirmed.
-
-### Optional polish (not blocking)
-- [ ] **Icon Composer `.icon`** (macOS 26 Liquid Glass layers): the legacy `AppIcon`
-      set already renders correctly on macOS 26 (it falls back), so this is an
-      enhancement, not a requirement. It needs the Icon Composer GUI (Xcode 26):
-      open `tower-mac.svg`, split into back/middle/front layers, export `Tatlin.icon`,
-      add to the target, set `ASSETCATALOG_COMPILER_APPICON_NAME` accordingly.
