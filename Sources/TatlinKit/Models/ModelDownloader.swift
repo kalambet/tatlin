@@ -1,4 +1,4 @@
-import CryptoKit
+import Darwin
 import Foundation
 
 // MARK: - Progress + Errors
@@ -68,19 +68,12 @@ public actor ModelDownloader {
         for file in spec.files {
             let destination = store.localURL(for: file, in: spec)
 
-            // Skip if already present and verified — against the manifest hash when pinned,
-            // else a trust-on-first-use hash recorded at download time. A mismatch (on-disk
-            // corruption/tampering) falls through to a re-download.
-            if FileManager.default.fileExists(atPath: destination.path) {
-                if let expected = file.sha256 ?? recordedHashes(for: spec)[file.relativePath] {
-                    let existing = try computeSHA256(at: destination)
-                    if existing.lowercased() == expected.lowercased() { continue }
-                    // Mismatch — re-download.
-                } else {
-                    // Nothing to verify against yet — record the current hash so later loads can.
-                    record(hash: try computeSHA256(at: destination), for: file, in: spec)
-                    continue
-                }
+            guard let expected = file.sha256 else { throw ModelVerificationError.unpinned(file.relativePath) }
+            if FileManager.default.fileExists(atPath: destination.path),
+               try store.digest(at: destination) == expected {
+                onProgress(DownloadProgress(spec: spec, file: file, bytesReceived: file.sizeBytes ?? 0,
+                                            bytesExpected: file.sizeBytes))
+                continue
             }
 
             // Validate URL.
@@ -96,7 +89,7 @@ public actor ModelDownloader {
                 throw DownloadError.filesystemError(underlying: error)
             }
 
-            let tmp = destination.appendingPathExtension("tmp")
+            let tmp = destDir.appendingPathComponent(".tatlin-\(UUID()).tmp")
             defer { try? FileManager.default.removeItem(at: tmp) }
 
             try await withDownloadRetry {
@@ -109,28 +102,15 @@ public actor ModelDownloader {
                 )
             }
 
-            // Verify against the manifest hash when pinned, and always record the computed hash
-            // so subsequent loads can detect on-disk corruption (trust-on-first-use).
-            let got = try computeSHA256(at: tmp)
-            if let expected = file.sha256, got.lowercased() != expected.lowercased() {
-                throw DownloadError.checksumMismatch(
-                    file: file.relativePath,
-                    expected: expected,
-                    got: got
-                )
+            let got = try store.digest(at: tmp)
+            guard got == expected else {
+                throw DownloadError.checksumMismatch(file: file.relativePath, expected: expected, got: got)
             }
-            record(hash: got, for: file, in: spec)
-
-            // Atomic move: overwrite any stale file at destination.
-            do {
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
-                try FileManager.default.moveItem(at: tmp, to: destination)
-            } catch {
-                throw DownloadError.filesystemError(underlying: error)
+            guard rename(tmp.path, destination.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
         }
+        try store.verify(spec)
     }
 
     // MARK: - Private helpers
@@ -203,53 +183,6 @@ public actor ModelDownloader {
             bytesReceived: size,
             bytesExpected: file.sizeBytes ?? size
         ))
-    }
-
-    /// Compute the hex SHA-256 of a file at `url`, streamed in fixed-size chunks so hashing a
-    /// multi-GB safetensors shard costs ~4 MiB of memory rather than the whole file at once.
-    private func computeSHA256(at url: URL) throws -> String {
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forReadingFrom: url)
-        } catch {
-            throw DownloadError.filesystemError(underlying: error)
-        }
-        defer { try? handle.close() }
-
-        var hasher = SHA256()
-        do {
-            while let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty {
-                hasher.update(data: chunk)
-            }
-        } catch {
-            throw DownloadError.filesystemError(underlying: error)
-        }
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    // MARK: - Trust-on-first-use hashes
-
-    /// Sidecar mapping `relativePath → sha256`, written on first download so later loads can
-    /// verify on-disk integrity even when the manifest hash is nil. This hardens against
-    /// corruption/tampering of cached files; it does NOT replace pinning the real upstream
-    /// hashes in the manifest (the stronger, first-download guarantee).
-    private func sidecarURL(for spec: ModelSpec) -> URL {
-        store.directory(for: spec).appendingPathComponent(".tatlin-sha256.json")
-    }
-
-    private func recordedHashes(for spec: ModelSpec) -> [String: String] {
-        guard let data = try? Data(contentsOf: sidecarURL(for: spec)),
-              let map = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
-        return map
-    }
-
-    private func record(hash: String, for file: ModelFile, in spec: ModelSpec) {
-        var map = recordedHashes(for: spec)
-        map[file.relativePath] = hash
-        if let data = try? JSONEncoder().encode(map) {
-            try? data.write(to: sidecarURL(for: spec), options: .atomic)
-        }
     }
 
     // MARK: - Retry

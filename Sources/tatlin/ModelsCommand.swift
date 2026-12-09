@@ -9,7 +9,7 @@ struct Models: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "models",
         abstract: "List and download Tatlin models.",
-        subcommands: [ModelsList.self, ModelsDownload.self],
+        subcommands: [ModelsList.self, ModelsDownload.self, ModelsVerify.self],
         defaultSubcommand: ModelsList.self
     )
 }
@@ -38,7 +38,7 @@ struct ModelsList: AsyncParsableCommand {
             if spec.files.isEmpty {
                 status = "FluidAudio-managed"   // provisioned by the diarizer itself, not Tatlin
             } else {
-                status = store.isPresent(spec) ? "installed" : "available"
+                status = store.isVerified(spec) ? "verified" : (store.isPresent(spec) ? "needs verification" : "available")
             }
             print(row(spec.key, spec.kind.rawValue, spec.license, status))
         }
@@ -75,11 +75,6 @@ struct ModelsDownload: AsyncParsableCommand {
         }
 
         let store = try makeModelStore()
-        if store.isPresent(spec) {
-            print("\(spec.key) is already installed.")
-            return
-        }
-
         print("Downloading \(spec.displayName)...")
         let downloader = ModelDownloader(store: store)
 
@@ -103,6 +98,21 @@ struct ModelsDownload: AsyncParsableCommand {
         let filled = Int(fraction * Double(width))
         let empty = width - filled
         return String(repeating: "=", count: filled) + String(repeating: " ", count: empty)
+    }
+}
+
+struct ModelsVerify: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "verify", abstract: "Verify installed model files offline.")
+    @Argument(help: "The model key from tatlin models list.") var key: String
+    @Option(help: "Application data root containing the models directory.") var root: String?
+
+    func run() throws {
+        guard let spec = ModelManifest.default.first(where: { $0.key == key }) else {
+            throw ValidationError("Unknown model key: \(key)")
+        }
+        let store = try root.map { ModelStore(root: URL(fileURLWithPath: $0)) } ?? makeModelStore()
+        try store.verify(spec)
+        print("Verified \(key) (\(spec.files.count) files).")
     }
 }
 

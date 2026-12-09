@@ -65,7 +65,7 @@ final class ModelCatalog {
             let state: Row.State
             if spec.files.isEmpty {
                 state = .autoManaged
-            } else if store.isPresent(spec) {
+            } else if store.isVerified(spec) {
                 state = .installed
             } else {
                 state = .available
@@ -79,15 +79,8 @@ final class ModelCatalog {
         let row = rows[index]
         guard row.state == .available || isFailed(row.state) else { return }
 
-        // Pre-seed completedBytes with files already on disk: the downloader will skip them
-        // (no progress events) so the bar starts at the right offset rather than 0%.
-        let alreadyOnDisk = row.spec.files
-            .filter { FileManager.default.fileExists(atPath: store.localURL(for: $0, in: row.spec).path) }
-            .compactMap(\.sizeBytes)
-            .reduce(0, +)
-
         rows[index].state = .downloading
-        rows[index].completedBytes = alreadyOnDisk
+        rows[index].completedBytes = 0
         rows[index].currentFileBytes = 0
         rows[index].currentFile = nil
 

@@ -3,7 +3,6 @@ import Foundation
 /// Describes a single downloadable file within a model bundle.
 public struct ModelFile: Codable, Sendable {
     /// Full HTTPS URL for the file (may be a Hugging Face resolve URL).
-    /// Empty string = placeholder; fill in before shipping. // TODO: exact HF file URLs + sha256
     public let urlString: String
     /// Hex-encoded lowercase SHA-256 of the file as downloaded.
     /// `nil` = not yet recorded; verification is skipped when nil.
@@ -59,194 +58,77 @@ public struct ModelSpec: Codable, Sendable {
     }
 }
 
-/// Catalogue of the models Tatlin uses (plan.md ADR-2/3/6, M1B.1).
-///
-/// HF file URLs are filled in where confirmed from the repository "Files and versions" tab.
-/// SHA-256s are intentionally left nil — run `tatlin models verify` after download to record them.
-/// Sizes marked // VERIFY need measurement from the downloaded files.
-///
-/// URL pattern for HF resolve/main: `https://huggingface.co/<repo>/resolve/main/<filename>`
+/// Immutable upstream snapshots for the Tatlin-managed assets.
 public enum ModelManifest {
+    private static func pinned(key: String, kind: ModelKind, repository: String, revision: String,
+                               license: String, files: [(String, Int64, String)]) -> ModelSpec {
+        let base = "https://huggingface.co/\(repository)/resolve/\(revision)"
+        return ModelSpec(key: key, displayName: repository, kind: kind, files: files.map { name, bytes, digest in
+            ModelFile(urlString: "\(base)/\(name)", sha256: digest, sizeBytes: bytes, relativePath: name)
+        }, license: license)
+    }
+
     public static let `default`: [ModelSpec] = [
-
-        // MARK: Primary ASR — Parakeet-TDT-0.6B-v3 via mlx-audio-swift
-        // HF repo: mlx-community/parakeet-tdt-0.6b-v3  (note: mlx-community fork, not nvidia/)
-        // Files verified from https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/tree/main
-        // Total size: ~2.51 GB
-        // License: CC-BY-4.0 (model card — note: different from Apache-2.0 on original NVIDIA card)
-        // TODO sha256: record after first download with `swift run tatlin models verify`
-        ModelSpec(
-            key: "parakeet-tdt-0.6b-v3",
-            displayName: "mlx-community/parakeet-tdt-0.6b-v3 (Parakeet-TDT 0.6B v3, MLX)",
-            kind: .asr,
-            files: [
-                ModelFile(
-                    urlString: "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/main/model.safetensors",
-                    sha256: nil, // TODO: record after download
-                    sizeBytes: 2_695_000_000, // ~2.51 GB (confirmed from HF file listing)
-                    relativePath: "model.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/main/config.json",
-                    sha256: nil,
-                    sizeBytes: 249_856, // ~244 KB
-                    relativePath: "config.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3/resolve/main/tokenizer.model",
-                    sha256: nil,
-                    sizeBytes: 369_664, // ~361 KB
-                    relativePath: "tokenizer.model"
-                ),
-            ],
-            license: "CC-BY-4.0"
-        ),
-
-        // MARK: ASR bake-off — Voxtral-Mini-4B-Realtime-2602
-        // HF repo: mistralai/Voxtral-Mini-4B-Realtime-2602
-        // IMPORTANT: Word timestamps NOT available through mlx-audio-swift v0.1.x.
-        // See VoxtralEngine.swift module comment and research.md D1.
-        // TODO: verify exact file listing — the manifest below uses best-guess filenames.
-        // VERIFY: mistralai/Voxtral-Mini-4B-Realtime-2602 HF file tree.
-        ModelSpec(
-            key: "voxtral-mini-4b-realtime-2602",
-            displayName: "mistralai/Voxtral-Mini-4B-Realtime-2602 (Voxtral Mini 4B, fp16)",
-            kind: .asr,
-            files: [
-                ModelFile(
-                    urlString: "https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602/resolve/main/model.safetensors",
-                    sha256: nil,
-                    sizeBytes: 8_900_000_000, // ~8.9 GB fp16 (from research.md Q2)
-                    relativePath: "model.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602/resolve/main/config.json",
-                    sha256: nil,
-                    sizeBytes: nil, // VERIFY
-                    relativePath: "config.json"
-                ),
-            ],
-            license: "Apache-2.0"
-        ),
-
-        // MARK: Diarization — FluidAudio-managed CoreML models (NOT downloaded by Tatlin)
-        // Real HF repo: FluidInference/speaker-diarization-coreml (the `.diarizer` repo in
-        // FluidAudio's ModelNames.Repo) — files pyannote_segmentation + wespeaker_v2 plus the
-        // offline variants (Segmentation/FBank/Embedding/PldaRho). "community-1" is the pyannote
-        // *pipeline lineage* the config is tuned to, NOT a downloadable repo — there is no
-        // `FluidInference/speaker-diarization-community-1`.
-        //
-        // FluidAudio downloads + compiles these itself via OfflineDiarizerManager.prepareModels()
-        // (DownloadUtils.loadModels(.diarizer, variant: "offline")). This entry is for
-        // DISPLAY/ATTRIBUTION ONLY — `tatlin models download` does not fetch it (no files); the
-        // diarizer is provisioned the first time FluidDiarizer.load() runs.
-        ModelSpec(
-            key: "speaker-diarization-coreml",
-            displayName: "FluidInference/speaker-diarization-coreml (pyannote community-1 lineage; auto-managed by FluidAudio)",
-            kind: .diarization,
-            files: [],   // intentionally empty — provisioned by FluidAudio, not ModelDownloader
-            license: "CC-BY-4.0"
-        ),
-
-        // MARK: Summarization — Qwen3-30B-A3B-Instruct-2507-MLX-8bit
-        // HF repo: lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit
-        // Files verified from https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/tree/main
-        // Total: ~32.5 GB (7 × safetensors shards + tokenizer files)
-        // TODO sha256: record after download.
-        ModelSpec(
-            key: "qwen3-30b-a3b-instruct-2507-mlx-8bit",
-            displayName: "lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit (Qwen3 30B MoE, 8-bit MLX)",
-            kind: .llm,
-            files: [
-                // 7 safetensors shards (~5.2–5.3 GB each, final shard ~758 MB).
-                // URLs verified from HF file listing 2026-06-18.
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00001-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 5_584_000_000, // ~5.2 GB
-                    relativePath: "model-00001-of-00007.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00002-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 5_690_000_000, // ~5.3 GB
-                    relativePath: "model-00002-of-00007.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00003-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 5_690_000_000,
-                    relativePath: "model-00003-of-00007.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00004-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 5_690_000_000,
-                    relativePath: "model-00004-of-00007.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00005-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 5_690_000_000,
-                    relativePath: "model-00005-of-00007.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00006-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 5_690_000_000,
-                    relativePath: "model-00006-of-00007.safetensors"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model-00007-of-00007.safetensors",
-                    sha256: nil,
-                    sizeBytes: 795_000_000, // ~758 MB
-                    relativePath: "model-00007-of-00007.safetensors"
-                ),
-                // Index + config files.
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/model.safetensors.index.json",
-                    sha256: nil,
-                    sizeBytes: 122_880, // ~120 KB
-                    relativePath: "model.safetensors.index.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/config.json",
-                    sha256: nil,
-                    sizeBytes: 1_218,
-                    relativePath: "config.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/generation_config.json",
-                    sha256: nil,
-                    sizeBytes: 239,
-                    relativePath: "generation_config.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/tokenizer.json",
-                    sha256: nil,
-                    sizeBytes: 11_956_224, // ~11.4 MB
-                    relativePath: "tokenizer.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/tokenizer_config.json",
-                    sha256: nil,
-                    sizeBytes: 9_856, // ~9.6 KB
-                    relativePath: "tokenizer_config.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/vocab.json",
-                    sha256: nil,
-                    sizeBytes: 2_916_352, // ~2.78 MB
-                    relativePath: "vocab.json"
-                ),
-                ModelFile(
-                    urlString: "https://huggingface.co/lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit/resolve/main/merges.txt",
-                    sha256: nil,
-                    sizeBytes: 1_750_016, // ~1.67 MB
-                    relativePath: "merges.txt"
-                ),
-            ],
-            license: "Apache-2.0"
-        ),
+        pinned(key: "parakeet-tdt-0.6b-v3", kind: .asr,
+               repository: "mlx-community/parakeet-tdt-0.6b-v3",
+               revision: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15", license: "CC-BY-4.0", files: [
+                ("config.json", 244_093,
+                 "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"),
+                ("model.safetensors", 2_508_288_736,
+                 "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592"),
+                ("tokenizer.model", 360_916,
+                 "eacec2b0a77f336d4a2ca4a25a7047575d3c2b74de47e997f4c205126ed3135e")
+               ]),
+        pinned(key: "voxtral-mini-4b-realtime-2602", kind: .asr,
+               repository: "mlx-community/Voxtral-Mini-4B-Realtime-2602-fp16",
+               revision: "9977a0f5c0fce8472083af92957497118adc412b", license: "Apache-2.0", files: [
+                ("config.json", 1_118,
+                 "18260cecbb7088b66dda6fc0843964738e41268a86dd12d8bc2ac3fa474be230"),
+                ("model.safetensors", 8_870_608_794,
+                 "36d4ea445ef8787434c82cdc26dfdaf374890da6ae8d30d9fd1eec81719abf37"),
+                ("tekken.json", 14_910_348,
+                 "8434af1d39eba99f0ef46cf1450bf1a63fa941a26933a1ef5dbbf4adf0d00e44")
+               ]),
+        ModelSpec(key: "speaker-diarization-coreml",
+                  displayName: "FluidInference/speaker-diarization-coreml (pyannote community-1 lineage)",
+                  kind: .diarization, files: [], license: "CC-BY-4.0"),
+        pinned(key: "qwen3-30b-a3b-instruct-2507-mlx-8bit", kind: .llm,
+               repository: "lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit",
+               revision: "e572d18c55cdb752a0760e0a9cfbb083a1cc4f22", license: "Apache-2.0", files: [
+                ("added_tokens.json", 707,
+                 "c0284b582e14987fbd3d5a2cb2bd139084371ed9acbae488829a1c900833c680"),
+                ("chat_template.jinja", 4_040,
+                 "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541"),
+                ("config.json", 1_190,
+                 "f4c33969e88a34a35781fddf92c331348f16dbb5b82c60b718cf17eeec57a6a2"),
+                ("generation_config.json", 239,
+                 "19d306dd769db12a9d710b44cf7f83b635efbe5166b84fb4358a08fb7d88bb53"),
+                ("merges.txt", 1_671_853,
+                 "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+                ("model-00001-of-00007.safetensors", 5_199_377_503,
+                 "a7898f0a64df95bf02425fb1e5667f699c41bf66f1178447e5f9330f99899d46"),
+                ("model-00002-of-00007.safetensors", 5_296_584_444,
+                 "fdcf9e3d0bbeb75c4a4a55ff6eb38e5177e5fb41f27ff844edc99f1b76bdc329"),
+                ("model-00003-of-00007.safetensors", 5_296_584_466,
+                 "cf8d30fa8af58be1c7bddeca62ba9942178c12949f116b29ffa8994e37a4978d"),
+                ("model-00004-of-00007.safetensors", 5_296_584_454,
+                 "35a09dae9b3c0d59a84783f52f24223fdb28f3456444ebbaaaf2f4caa274c9ab"),
+                ("model-00005-of-00007.safetensors", 5_296_584_354,
+                 "101bfaed85712a4b12fca71228453d5f85e5d821e9ac0ce8dd8f4b2d067b7321"),
+                ("model-00006-of-00007.safetensors", 5_296_584_402,
+                 "8b82dbbba969d0b5f88af63eb92d64d8586d5d9b477da90c3953a9c203c8e9a5"),
+                ("model-00007-of-00007.safetensors", 758_436_976,
+                 "34d4f7960f2794c61922ae48f891ead41ec03b9b23d75990cf59e2844547e3c8"),
+                ("model.safetensors.index.json", 119_598,
+                 "b3025770273810c4d546267a4ba253d61a05bea76e74f7298f9451467656062d"),
+                ("special_tokens_map.json", 613,
+                 "76862e765266b85aa9459767e33cbaf13970f327a0e88d1c65846c2ddd3a1ecd"),
+                ("tokenizer.json", 11_422_654,
+                 "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"),
+                ("tokenizer_config.json", 9_626,
+                 "4578f3e8d75353afb9e5ff19043d44169a06fc72f62626c3f623f0b056b08032"),
+                ("vocab.json", 2_776_833,
+                 "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910")
+               ])
     ]
 }
