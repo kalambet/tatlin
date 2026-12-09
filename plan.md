@@ -30,7 +30,7 @@
 
 - [x] Fix 4. A shared Stop task drains the recorder once. Session and stream identity guard restart completion and callbacks. The stale-stream regression, 98 package tests and arm64 Release build passed.
 
-- [ ] Fix 5 implemented. All 99 tests and the arm64 Release build passed. Two real WAVs matched the expected sample positions after reversed delivery, gaps, overlap and a replacement timebase. The live laptop marker test is pending.
+- [x] Fix 5. All 99 tests and the arm64 Release build passed. Two real WAVs matched the expected sample positions after reversed delivery, gaps, overlap and a replacement timebase. The live laptop test captured three chirps. Matched-filter onsets were 4.55100, 5.50108 and 6.80158 seconds on system audio and 4.61358, 5.56067 and 6.86083 seconds on the microphone. The acoustic path lagged by 59–63 ms with a 3.3 ms spread. This checks relative timing over the short playback on the active route. A physical Bluetooth route change remains part of final laptop acceptance.
 
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
