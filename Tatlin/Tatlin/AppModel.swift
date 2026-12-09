@@ -236,7 +236,11 @@ final class AppModel {
             do {
                 try await recorder?.stop()
             } catch {
-                log.error("recorder.stop: \(error.localizedDescription, privacy: .public)")  // still hand off whatever we captured
+                recorder = nil
+                capture = .idle
+                lastResult = .failed((error as? CaptureError).map(Self.message(for:)) ?? error.localizedDescription)
+                refreshResumable()
+                return
             }
             recorder = nil
             capture = .idle                  // ready to record again immediately
@@ -245,6 +249,17 @@ final class AppModel {
                 enqueueProcessing(id, title: title)
             }
         }
+    }
+
+    func drainForTermination() async {
+        while isStarting { try? await Task.sleep(for: .milliseconds(50)) }
+        // A normal Stop may already be awaiting ScreenCaptureKit.
+        while capture == .recording && currentID == nil { await Task.yield() }
+        if let recorder {
+            do { try await recorder.stop() } catch { log.error("Quit: \(error.localizedDescription)") }
+            self.recorder = nil
+        }
+        allowSleep()
     }
 
     // MARK: - Processing queue
@@ -437,6 +452,10 @@ final class AppModel {
         case .microphonePermissionDenied:
             return "Microphone permission is required. Grant it in "
                 + "System Settings ▸ Privacy & Security ▸ Microphone."
+        case .noRecordedAudio:
+            return "No readable audio was saved. Check the recording permissions and input device."
+        case .sessionInUse:
+            return "This session is already recording."
         case .noShareableDisplay:
             return "No display available to capture."
         case .streamStartFailed(let underlying):

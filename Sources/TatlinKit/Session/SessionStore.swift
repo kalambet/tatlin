@@ -84,12 +84,33 @@ public struct SessionStore: Sendable {
         try write(session)
     }
 
-    /// Sessions that have captured audio but are missing later artifacts — surfaced for
-    /// "Resume" (plan.md Q7). A session is resumable if capture is done but output isn't.
+    func finishCapture(id: String, interrupted: Bool) throws -> Bool {
+        var session = try load(id: id)
+        let system = try CaptureRecovery.recover(artifactURL(for: id, named: session.systemAudioFile))
+        let mic = try CaptureRecovery.recover(artifactURL(for: id, named: session.micAudioFile))
+        let usable = system != nil || mic != nil
+        if let system { session.systemAudioFile = system.lastPathComponent }
+        if let mic { session.micAudioFile = mic.lastPathComponent }
+        session.captureStatus = usable ? (interrupted ? .interrupted : .finished) : .empty
+        if usable { session.completedStages.insert(.capture) } else { session.completedStages.remove(.capture) }
+        if !interrupted { session.endedAt = Date() }
+        try write(session)
+        return usable
+    }
+
     public func resumable() throws -> [Session] {
-        try list().filter { session in
-            session.completedStages.contains(.capture) &&
-            !session.completedStages.contains(.output)
+        var result: [Session] = []
+        for session in try list() where !session.completedStages.contains(.output) && session.captureStatus != .empty {
+            if session.completedStages.contains(.capture), session.captureStatus != nil {
+                result.append(session)
+                continue
+            }
+            guard let lease = try CaptureLease(directory: directory(for: session.id)) else { continue }
+            let usable = try withExtendedLifetime(lease) {
+                try finishCapture(id: session.id, interrupted: !session.completedStages.contains(.capture))
+            }
+            if usable { result.append(try load(id: session.id)) }
         }
+        return result
     }
 }

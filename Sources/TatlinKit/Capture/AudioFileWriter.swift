@@ -6,8 +6,7 @@ import Foundation
 ///
 /// Open the writer before capture starts; append CMSampleBuffers or AVAudioPCMBuffers
 /// as they arrive; call `close()` when capture stops or the app is interrupted.
-/// Because `AVAudioFile` flushes every write, the WAV header is always consistent —
-/// a partial recording is valid and playable even after a crash (plan.md M1.2).
+/// A crash can leave the WAV length fields unfinished. CaptureRecovery can repair a copy.
 ///
 /// This type is a class (reference semantics) so `SCStreamRecorder` can hold it
 /// as a shared mutable resource inside an actor without Sendable issues.

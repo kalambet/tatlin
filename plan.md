@@ -24,6 +24,8 @@
 
 - [x] Fix 1 passed the full 95-test package suite, including a vault replay that retains a human edit and legacy note and separates meeting dates and series.
 
+- [x] Fix 2 passed 96 package tests and the arm64 Release build. An abrupt writer exit reproduced a zero-length WAV header with samples on disk. Recovery tests check the repaired frame count, original bytes, active-session exclusion and empty-file handling. Live capture and Quit remain part of the laptop acceptance run.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

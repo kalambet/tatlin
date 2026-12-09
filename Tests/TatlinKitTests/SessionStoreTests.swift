@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Testing
 @testable import TatlinKit
 
@@ -40,11 +41,47 @@ struct SessionStoreTests {
         let date = Date(timeIntervalSince1970: 1_780_000_000)
         let session = Session(id: Session.makeID(for: date), createdAt: date, title: "Review")
         _ = try store.create(session)
-        try store.markCompleted(.capture, for: session.id)
-        #expect(try store.resumable().count == 1)
+        let url = store.artifactURL(for: session.id, named: session.systemAudioFile)
+        let writer = AudioFileWriter(url: url)
+        try writer.open()
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        pcm.frameLength = 1024
+        try writer.append(pcm)
+        writer.close()
 
+        // Recreate the stale length fields observed after killing an AVAudioFile writer.
+        var data = try Data(contentsOf: url)
+        let header = try #require(data.range(of: Data("data".utf8)))
+        data.replaceSubrange(header.upperBound..<header.upperBound + 4, with: [0, 0, 0, 0])
+        try data.write(to: url)
+        do {
+            let lease = try #require(try CaptureLease(directory: store.directory(for: session.id)))
+            let active = try withExtendedLifetime(lease) { try store.resumable() }
+            #expect(active.isEmpty)
+        }
+        let recovered = try #require(try store.resumable().first)
+        #expect(recovered.captureStatus == .interrupted)
+        #expect(recovered.systemAudioFile != session.systemAudioFile)
+        #expect(try Data(contentsOf: url) == data)
+        let repaired = try AVAudioFile(forReading: store.artifactURL(for: session.id, named: recovered.systemAudioFile))
+        #expect(repaired.length == 1024)
+        #expect(try store.resumable().count == 1)
         try store.markCompleted(.output, for: session.id)
         #expect(try store.resumable().isEmpty)
+    }
+
+    @Test("empty legacy capture never becomes a successful recording")
+    func emptyCapture() throws {
+        let store = try tempStore()
+        let session = Session(id: "empty", createdAt: Date(), title: "Empty")
+        _ = try store.create(session)
+        let writer = AudioFileWriter(url: store.artifactURL(for: session.id, named: session.micAudioFile))
+        try writer.open()
+        writer.close()
+        try store.markCompleted(.capture, for: session.id)
+        #expect(try store.resumable().isEmpty)
+        #expect(try store.load(id: session.id).captureStatus == .empty)
     }
 
     @Test("default title and id formatting")

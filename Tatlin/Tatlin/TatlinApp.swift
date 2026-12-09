@@ -8,7 +8,8 @@ import TatlinKit
 /// is delegated to `AppModel`, which reuses the same engines/pipeline the CLI uses.
 @main
 struct TatlinApp: App {
-    @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var lifecycle
+    private var model: AppModel { lifecycle.model }
     @State private var catalog: ModelCatalog
 
     init() {
@@ -54,6 +55,24 @@ struct TatlinApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+    }
+}
+
+@MainActor
+private final class TerminationDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+    private var terminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.isRecording || model.isStarting else { return .terminateNow }
+        if !terminating {
+            terminating = true
+            Task {
+                await model.drainForTermination()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
     }
 }
 
