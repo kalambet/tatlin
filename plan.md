@@ -50,6 +50,8 @@
 
 - [x] Fix 14. The workflow checks the pinned package tests, runs a disposable synthetic dual-channel fixture, and builds the arm64 Release app on macOS. Local validation passed 110 tests, the isolated fixture command and the Release build.
 
+- [x] Fix 15. A local Release archive and Developer ID export produced Tatlin 1.0 (1). Strict signature verification passed for team 6TAUQFD29R, a secure timestamp, hardened runtime, sandbox, microphone, calendar, outgoing network, user-selected files and app-scoped bookmarks. The final installed copy will be built from the merged commit.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance
