@@ -22,6 +22,8 @@
 | 14 | **Automate regression checks.** Add macOS CI for the pinned package tests, Release app build and a disposable fixture replay. Use local verified weights for the full offline acceptance run. | A fresh checkout reproduces checks; PRs expose build and regression failures. No credentials, real meetings or large weights enter CI artifacts. |
 | 15 | **Sign and verify the actual distributable.** Update `scripts/release.sh`, its configuration and `BRINGUP.md`. Archive/export Release with the team's Developer ID Application identity, hardened runtime, timestamp and production entitlements. Verify the signed app, install it in /Applications and verify the installed copy. | Record source SHA, build version, signing identity, signature verification and installed app path. |
 
+- [x] Fix 1 passed the full 95-test package suite, including a vault replay that retains a human edit and legacy note and separates meeting dates and series.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

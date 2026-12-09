@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import CryptoKit
 
 /// Stage 2–7 orchestrator (M2.8, ADR-10/11). Drives a `Session` through transcription →
 /// diarization → alignment → speaker-ID → summarization → output using **injected** engines
@@ -295,9 +296,12 @@ public struct BatchPipeline: Sendable {
             transcript: resolution.transcript
         )
         let markdown = MarkdownComposer.render(doc)
-        let outURL = outputURL(for: session, series: series)
-        try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try markdown.write(to: outURL, atomically: true, encoding: .utf8)
+        let base = series.folderURL ?? config.vaultDirectory ?? dir
+        let receipt = try exportNote(markdown, for: session, in: base)
+        var updated = try store.load(id: sessionID)
+        updated.lastExport = receipt
+        try store.write(updated)
+        let outURL = receipt.url
         // M3.9 series memory: persist the refreshed running state next to the notes.
         if let folder = series.folderURL, let newSeriesState {
             try? newSeriesState.write(to: folder.appendingPathComponent("state.md"), atomically: true, encoding: .utf8)
@@ -533,10 +537,9 @@ public struct BatchPipeline: Sendable {
         let inSeries = ((try? store.list()) ?? []).filter { $0.seriesKey == session.seriesKey }
         // Folder name is pinned to the earliest session's title, so a later rename doesn't fork it.
         let earliest = inSeries.min { $0.createdAt < $1.createdAt } ?? session
-        let folderName = MarkdownComposer.sanitize(earliest.event?.title ?? earliest.title)
-        let folderURL: URL? = config.vaultDirectory.flatMap { vault in
-            folderName.isEmpty ? nil : vault.appendingPathComponent(folderName, isDirectory: true)
-        }
+        let folderName = MarkdownComposer.seriesFolder(title: earliest.event?.title ?? earliest.title,
+                                                        key: session.seriesKey)
+        let folderURL = config.vaultDirectory?.appendingPathComponent(folderName, isDirectory: true)
         // Previous meeting = most recent OTHER session in the series whose notes exist on disk.
         let prior = inSeries
             .filter { $0.id != session.id }
@@ -556,10 +559,45 @@ public struct BatchPipeline: Sendable {
         )
     }
 
-    private func outputURL(for session: Session, series: SeriesContext) -> URL {
-        let name = MarkdownComposer.filename(title: session.event?.title ?? session.title, date: session.createdAt)
-        let base = series.folderURL ?? config.vaultDirectory ?? store.directory(for: session.id)
-        return base.appendingPathComponent(name)
+    private func exportNote(_ markdown: String, for session: Session, in directory: URL) throws -> Session.ExportReceipt {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        let bytes = Data(markdown.utf8)
+        func digest(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        let hash = digest(bytes)
+        let previous = session.lastExport
+        let preferred = directory.appendingPathComponent(MarkdownComposer.exportFilename(for: session))
+        var target = preferred
+        if let previous, previous.url.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path {
+            target = previous.url
+        }
+
+        // Coordinate the digest check and replacement with other document writers.
+        // Exclusive creation also protects files from uncoordinated concurrent creators.
+        while true {
+            var coordinationError: NSError?
+            var outcome: Result<Bool, Error> = .success(false)
+            NSFileCoordinator().coordinate(writingItemAt: target, options: [], error: &coordinationError) { url in
+                outcome = Result {
+                    if fm.fileExists(atPath: url.path) {
+                        guard previous?.url.standardizedFileURL == url.standardizedFileURL,
+                              let oldHash = previous?.sha256,
+                              try digest(Data(contentsOf: url)) == oldHash else { return false }
+                        if hash != oldHash { try bytes.write(to: url, options: .atomic) }
+                    } else {
+                        do { try bytes.write(to: url, options: .withoutOverwriting) }
+                        catch let error as CocoaError where error.code == .fileWriteFileExists { return false }
+                    }
+                    return true
+                }
+            }
+            if let coordinationError { throw coordinationError }
+            if try outcome.get() { return Session.ExportReceipt(url: target, sha256: hash) }
+            target = preferred.deletingPathExtension()
+                .appendingPathExtension("recovered-\(UUID().uuidString).md")
+        }
     }
 
     // MARK: - Stage gating + JSON I/O

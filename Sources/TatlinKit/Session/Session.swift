@@ -26,6 +26,12 @@ public struct Session: Codable, Sendable {
     /// Relative filenames within the session directory.
     public var systemAudioFile: String
     public var micAudioFile: String
+    public struct ExportReceipt: Codable, Sendable {
+        public let url: URL
+        public let sha256: String
+    }
+
+    public var lastExport: ExportReceipt?
     public var completedStages: Set<PipelineStage>
 
     public init(
