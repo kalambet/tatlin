@@ -6,6 +6,12 @@ The December findings narrow [the evaluation plan](plan.md) to two comparisons. 
 
 Previous project-wide documents are preserved verbatim in [the research snapshot](docs/history/2026-09-09-project-research.md) and [the architecture/plan snapshot](docs/history/2026-09-09-project-plan.md). Historical relative paths refer to the repository root. Existing ADRs remain the architectural baseline.
 
+## Multilingual speech evidence · 9 December 2026
+
+The current meeting summarizer stays in place. For the larger speech trial, InCroMin supplies time-synchronized, deidentified participant tracks from cross-lingual remote calls. Four inspected calls have corrected source-language text on both tracks: Czech–Russian, Czech–Italian, Czech–Brazilian Portuguese and French–Slovak. A mono mix of a single call preserves its original interruptions and waits. The authors asked each person to use a primary language and used live translation. Their corrections cover text, while segment timestamps remain automatic. A transcript span can contain a long pause. Confirm overlapping speech on the original channels before scoring word timing or attributing a simultaneous word to a speaker. [InCroMin data and annotation conventions](https://github.com/ELITR/incromin-test-calls/tree/0948c13c4071b17ab145958042c65168c52c45f5) · [Collection and synchronization](https://arxiv.org/html/2512.20204v1)
+
+The Bangor Miami *herring1* recording adds spontaneous English–Spanish switches within a speaker’s utterance. Its CHAT transcript marks overlapping utterances. This is a conversational control for the meeting trial. For German–English, VoxPopuli has original European Parliament session audio and speaker-linked ASR metadata. The published ASR clips can concatenate VAD regions. Use the continuous original floor recording and inspect actual language changes and interruptions before accepting a session. An English/German/Russian workplace meeting with checked overlap remains a coverage gap. [Bangor Miami and citation](https://talkbank.org/biling/access/Bangor/Miami.html) · [VoxPopuli extraction](https://github.com/facebookresearch/voxpopuli/blob/main/voxpopuli/get_asr_data.py)
+
 ## 1. Scope and evidence
 
 Local inference, Swift-native application, M5 Pro with 64 GB, RU/DE/EN including code switching, remote/in-person meetings up to two hours. Evaluate transcription, speaker attribution, faithful notes, processing time and memory.

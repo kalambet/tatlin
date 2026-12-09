@@ -64,6 +64,16 @@ let words = try assembleTimedWords(result.tokenTimings ?? [], decodedText: resul
 
 See [the two pilot readouts](eval/results.md) for run IDs, counts, exclusions and pending human checks. Four paired speech excerpts, a separate silence control and six notes generations have run. A2/A3 preserved the same lexical sequence and replayed the same frozen VBx file in all four excerpts. The baseline and candidate used identical initial messages and reference hashes. The release executable, hand-worked assembly/replay checks and metric checks passed. The added token-assembly regression check ran after the initial speech decode. Blinded AI notes scoring is recorded. The blinded human notes review, hand-timed anchors and confirmation of the speaker mappings remain open. No user session or state-update reference was available.
 
+## Larger Parakeet comparison · 9 December 2026
+
+The user selected the current summarizer and authorized a larger speech trial. Reuse the pinned MLX and standard Core ML workers, identical mono audio and one frozen VBx output per excerpt. Compare native word timing with the existing coarse replay.
+
+- [x] Run both decoders on four bilingual remote calls. Preserve the participant clock, hash excerpts and keep the raw data in private scratch.
+- [x] Include original speaker changes, likely overlapping speech from independent speaker tracks, and an English–Spanish conversational control with human-marked overlapping turns. Record how each interval was selected.
+- [x] Report lexical counts on eligible whole-segment windows and keep incomplete references out of WER. Record cross-language and overlap coverage and the limits of each denominator in [the trial results](eval/results.md).
+- [ ] Review the acoustic cues on the isolated tracks, transcribe simultaneous speech separately by speaker, and check the speaker mapping. Compare A2/A3 on the same matched words with counts at switches and during overlap. Report missed words separately. A total-order WER cannot establish speaker accuracy during overlap.
+- [ ] Add a continuous German–English original-floor excerpt and, when available, a representative RU/DE/EN workplace meeting. Confirm which speakers actually switch languages and mark ambiguous words. Extend the decision to product deployment only after reviewing target-language transcription, speaker attribution and runtime.
+
 ## Follow-up milestones, conditional on the pilot
 
 | Trigger | Next work and acceptance |
