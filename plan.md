@@ -26,6 +26,8 @@
 
 - [x] Fix 2 passed 96 package tests and the arm64 Release build. An abrupt writer exit reproduced a zero-length WAV header with samples on disk. Recovery tests check the repaired frame count, original bytes, active-session exclusion and empty-file handling. Live capture and Quit remain part of the laptop acceptance run.
 
+- [x] Fix 3. Injected disk-full errors on each channel stop healthy write ticks, suppress subsequent writes, and surface the original error after finalization.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

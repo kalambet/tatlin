@@ -19,6 +19,7 @@ public enum CaptureError: Error, Sendable {
     case streamStartFailed(underlying: Error)
     /// The stream stalled (no buffers received for the watchdog interval) and
     /// could not be restarted.
+    case audioWriteFailed(channel: String, reason: String)
     case noRecordedAudio
     case sessionInUse
     case streamStalledUnrecoverable
@@ -32,21 +33,43 @@ public enum CaptureError: Error, Sendable {
 ///
 /// Using a dedicated reference type (rather than the actor itself) avoids having to hop
 /// CMSampleBuffer — which is not `sending` — across task boundaries.
-private final class WriterState: @unchecked Sendable {
-    // @unchecked Sendable: all access is lock-protected. Writers are set by the actor before
-    // capture starts and cleared after stopCapture returns, so there is no concurrent
-    // read+write between the actor and the bridge threads.
-    private var _system: AudioFileWriter?
-    private var _mic: AudioFileWriter?
+final class WriterState: @unchecked Sendable {
+    enum Channel: String { case system, microphone }
+    enum Result { case written, ignored, failed(CaptureError) }
     private let lock = NSLock()
+    private var writers: [Channel: AudioFileWriter] = [:]
+    private var failure: CaptureError?
 
-    var systemWriter: AudioFileWriter? {
-        get { lock.withLock { _system } }
-        set { lock.withLock { _system = newValue } }
+    func install(system: AudioFileWriter, microphone: AudioFileWriter) {
+        lock.withLock {
+            writers = [.system: system, .microphone: microphone]
+            failure = nil
+        }
     }
-    var micWriter: AudioFileWriter? {
-        get { lock.withLock { _mic } }
-        set { lock.withLock { _mic = newValue } }
+
+    func append(to channel: Channel, _ write: (AudioFileWriter) throws -> Void) -> Result {
+        lock.withLock {
+            guard failure == nil, let writer = writers[channel] else { return .ignored }
+            do {
+                try write(writer)
+                return .written
+            } catch {
+                let error = CaptureError.audioWriteFailed(channel: channel.rawValue, reason: error.localizedDescription)
+                failure = error
+                return .failed(error)
+            }
+        }
+    }
+
+    var writeFailure: CaptureError? { lock.withLock { failure } }
+
+    @discardableResult
+    func close() -> CaptureError? {
+        lock.withLock {
+            for writer in writers.values { writer.close() }
+            writers.removeAll()
+            return failure
+        }
     }
 }
 
@@ -76,16 +99,17 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of outputType: SCStreamOutputType
     ) {
-        // Write on the callback thread; send only a timestamp tick to the actor.
+        let channel: WriterState.Channel
         switch outputType {
-        case .audio:
-            try? writers.systemWriter?.append(sampleBuffer)
-            Task { await recorder.tickSystem() }
-        case .microphone:
-            try? writers.micWriter?.append(sampleBuffer)
-            Task { await recorder.tickMic() }
-        default:
-            break // Discard video frames.
+        case .audio: channel = .system
+        case .microphone: channel = .microphone
+        default: return
+        }
+        guard CMSampleBufferGetNumSamples(sampleBuffer) > 0 else { return }
+        switch writers.append(to: channel, { try $0.append(sampleBuffer) }) {
+        case .written: Task { await recorder.didWrite(channel) }
+        case .failed(let error): Task { await recorder.writerFailed(error) }
+        case .ignored: break
         }
     }
 
@@ -175,7 +199,7 @@ public actor SCStreamRecorder {
 
         guard let lease = try CaptureLease(directory: store.directory(for: session.id)) else { throw CaptureError.sessionInUse }
         captureLease = lease
-        defer { if !isRecording { finalizeWriters(); captureLease = nil } }
+        defer { if !isRecording { writers.close(); captureLease = nil } }
         var active = try store.load(id: session.id)
         active.captureStatus = .recording
         try store.write(active)
@@ -189,8 +213,7 @@ public actor SCStreamRecorder {
         let mWriter = AudioFileWriter(url: micURL)
         try sysWriter.open()
         try mWriter.open()
-        writers.systemWriter = sysWriter
-        writers.micWriter = mWriter
+        writers.install(system: sysWriter, microphone: mWriter)
 
         let bridge = StreamBridge(recorder: self, writers: writers)
         self.bridge = bridge
@@ -211,6 +234,10 @@ public actor SCStreamRecorder {
 
         self.stream = stream
         isRecording = true
+        if let failure = writers.writeFailure {
+            try? await stop()
+            throw failure
+        }
 
         lastSystemBufferTime = Date()
         lastMicBufferTime = Date()
@@ -236,21 +263,28 @@ public actor SCStreamRecorder {
         bridge = nil
 
         // Finalize writers after stopCapture returns (no more callbacks in flight).
-        finalizeWriters()
+        let failure = writers.close()
 
         defer { captureLease = nil; sessionID = nil; store = nil }
-        if let id = sessionID, let store, try !store.finishCapture(id: id, interrupted: false) {
-            throw CaptureError.noRecordedAudio
+        if let id = sessionID, let store {
+            let usable = try store.finishCapture(id: id, interrupted: failure != nil)
+            if let failure { throw failure }
+            guard usable else { throw CaptureError.noRecordedAudio }
         }
     }
 
-    // MARK: - Internal callbacks (called from StreamBridge via Task)
+    func writerFailed(_ error: CaptureError) async {
+        guard isRecording else { return }
+        do { try await stop() } catch { /* stop finalized the partial recording */ }
+        onUnrecoverableFailure?(error)
+    }
 
-    /// Record the arrival time of a system audio buffer (used by the watchdog).
-    func tickSystem() { lastSystemBufferTime = Date() }
-
-    /// Record the arrival time of a microphone buffer (used by the watchdog).
-    func tickMic() { lastMicBufferTime = Date() }
+    func didWrite(_ channel: WriterState.Channel) {
+        switch channel {
+        case .system: lastSystemBufferTime = Date()
+        case .microphone: lastMicBufferTime = Date()
+        }
+    }
 
     func streamDidStop(with error: Error) {
         guard isRecording else { return }
@@ -372,7 +406,7 @@ public actor SCStreamRecorder {
                 stopRouteListener()
                 watchdogTask?.cancel()
                 watchdogTask = nil
-                finalizeWriters()
+                writers.close()
                 bridge = nil
                 if let sessionID, let store { _ = try? store.finishCapture(id: sessionID, interrupted: true) }
                 captureLease = nil
@@ -381,14 +415,6 @@ public actor SCStreamRecorder {
             }
             // Otherwise the next watchdog tick retries with a longer backoff.
         }
-    }
-
-    /// Close + clear both writers so the on-disk WAVs are valid. Idempotent.
-    private func finalizeWriters() {
-        writers.systemWriter?.close()
-        writers.micWriter?.close()
-        writers.systemWriter = nil
-        writers.micWriter = nil
     }
 
     // MARK: - Audio route changes

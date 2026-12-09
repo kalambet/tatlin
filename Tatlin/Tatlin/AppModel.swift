@@ -181,7 +181,7 @@ final class AppModel {
                         self.currentID = nil
                         self.capture = .idle
                         self.lastResult = .failed(Self.message(for: error))
-                        self.notifyCaptureFailed()
+                        self.notifyCaptureFailed(error)
                         self.refreshResumable()
                     }
                 })
@@ -434,10 +434,10 @@ final class AppModel {
         UNUserNotificationCenter.current().add(request)
     }
 
-    private func notifyCaptureFailed() {
+    private func notifyCaptureFailed(_ error: CaptureError) {
         let content = UNMutableNotificationContent()
         content.title = "Tatlin — recording interrupted"
-        content.body = "Audio capture stopped unexpectedly. The partial recording was saved — you can resume it from the menu."
+        content.body = Self.message(for: error)
         let request = UNNotificationRequest(
             identifier: UUID().uuidString, content: content, trigger: nil
         )
@@ -452,6 +452,8 @@ final class AppModel {
         case .microphonePermissionDenied:
             return "Microphone permission is required. Grant it in "
                 + "System Settings ▸ Privacy & Security ▸ Microphone."
+        case .audioWriteFailed(let channel, let reason):
+            return "Couldn’t save \(channel) audio. Check available disk space and the recording device. \(reason)"
         case .noRecordedAudio:
             return "No readable audio was saved. Check the recording permissions and input device."
         case .sessionInUse:
