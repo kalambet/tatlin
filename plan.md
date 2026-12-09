@@ -2,7 +2,7 @@
 
 ## Personal release repair series
 
-**Proposed 9 December 2026 for approval.** Base each fix on current GitHub main after its predecessor lands. Use a separate branch, regression check and PR per row. Keep the approved summarizer and shipping Parakeet backend. Use the existing pilot to evaluate recognition separately. The deliverable is a locally available Developer ID–signed, notarized DMG built from the integrated fixes.
+**Approved 9 December 2026.** Base each fix on current GitHub main after its predecessor lands. Use a separate branch, regression check and PR per row. Keep the approved summarizer and shipping Parakeet backend. Use the existing pilot to evaluate recognition separately. The deliverable is a Developer ID–signed Tatlin.app built from the integrated fixes and installed in /Applications.
 
 | Order | Fix and primary code | Acceptance before integration |
 |---|---|---|
@@ -20,15 +20,15 @@
 | 12 | **Expose the actual export destination.** Update `VaultBookmark` and `AppModel` to distinguish a chosen vault losing access from a session-only configuration. Offer the saved file and folder re-selection. | Revoke/move the selected folder and relaunch. Local data survives, and the UI explains exactly where it went. |
 | 13 | **Manage recording storage.** In session settings, show actual on-disk usage, reveal session files, warn on low capacity and offer explicit cleanup with scope and confirmation. Default to keeping recordings. Document backup of raw audio, session metadata and edited exports. | Test low-space handling and cleanup in a disposable store. Active/recoverable sessions, models and external vault notes are protected from accidental deletion. |
 | 14 | **Automate regression checks.** Add macOS CI for the pinned package tests, Release app build and a disposable fixture replay. Use local verified weights for the full offline acceptance run. | A fresh checkout reproduces checks; PRs expose build and regression failures. No credentials, real meetings or large weights enter CI artifacts. |
-| 15 | **Sign and verify the actual distributable.** Update `scripts/release.sh`, its configuration and `BRINGUP.md`. Archive/export Release with the team's Developer ID Application identity, hardened runtime, timestamp and production entitlements. Sign the final DMG, notarize it, staple it and verify both image and contained app. | Require an Accepted submission, validated staple and Gatekeeper assessment. Record source SHA, build version, DMG SHA-256 and local artifact path. |
+| 15 | **Sign and verify the actual distributable.** Update `scripts/release.sh`, its configuration and `BRINGUP.md`. Archive/export Release with the team's Developer ID Application identity, hardened runtime, timestamp and production entitlements. Verify the signed app, install it in /Applications and verify the installed copy. | Record source SHA, build version, signing identity, signature verification and installed app path. |
 
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance
 
 - [ ] On the integrated commit, run the full package suite, clean Release build, offline fixture replay and the regression cases above.
-- [ ] Verify the signing identity has its private key and the notarization profile authenticates. These credentials are needed only at release time.
-- [ ] Mount the finished DMG, verify the mounted app and exercise signed-app permissions, offline onboarding, vault access after relaunch and two same-title exports in a disposable vault.
+- [ ] Verify the Developer ID Application signing identity and its private key.
+- [ ] Install the signed app in /Applications, verify the installed app and exercise signed-app permissions, offline onboarding, vault access after relaunch and two same-title exports in a disposable vault.
 - [ ] On the meeting laptop, verify a real remote call with distinct mic and remote speech, delayed playback and overlap. Check interruption recovery, an AirPods route change and the end of one representative long meeting. Record which checks required the user’s actual hardware or meeting and their outcome.
 
 ## Model evaluation plan
