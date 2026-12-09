@@ -1,0 +1,30 @@
+name: macOS regression checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check toolchain
+        run: |
+          xcodebuild -version
+          xcrun metal --version || xcodebuild -downloadComponent metalToolchain
+      - name: Run pinned package tests
+        run: swift test --force-resolved-versions -j 2
+      - name: Replay synthetic mic and system audio
+        run: swift test --skip-build --filter BatchPipelineTests/mergedDualChannel
+      - name: Build arm64 Release
+        run: |
+          xcodebuild -project Tatlin/Tatlin.xcodeproj -scheme Tatlin -configuration Release \
+            -destination 'platform=macOS,arch=arm64' -jobs 2 -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_ALLOWED=NO build

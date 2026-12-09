@@ -48,6 +48,8 @@
 
 - [x] Fix 13. Verified low-space detection and scoped cleanup in a disposable store. Cleanup refused an unfinished meeting and a locked session, then removed only the selected completed meeting audio. Notes, model files and a symlink to an external file survived. All 110 tests and the arm64 Release build passed.
 
+- [x] Fix 14. The workflow checks the pinned package tests, runs a disposable synthetic dual-channel fixture, and builds the arm64 Release app on macOS. Local validation passed 110 tests, the isolated fixture command and the Release build.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance
