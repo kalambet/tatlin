@@ -90,8 +90,10 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private let recorder: SCStreamRecorder
     let id = UUID()
     let writers: WriterState
+    let origin: CMTime
 
-    init(recorder: SCStreamRecorder, writers: WriterState) {
+    init(recorder: SCStreamRecorder, writers: WriterState, origin: CMTime) {
+        self.origin = origin
         self.recorder = recorder
         self.writers = writers
     }
@@ -110,7 +112,13 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
         default: return
         }
         guard CMSampleBufferGetNumSamples(sampleBuffer) > 0 else { return }
-        switch writers.append(to: channel, stream: id, { try $0.append(sampleBuffer) }) {
+        let result = writers.append(to: channel, stream: id) { writer in
+            guard let clock = stream.synchronizationClock else { throw AudioFileWriter.AudioWriterError.invalidTimestamp }
+            let hostTime = clock.convertTime(sampleBuffer.presentationTimeStamp, to: CMClock.hostTimeClock)
+            let frame = try AudioFileWriter.frameOffset(at: hostTime, origin: origin, now: CMClock.hostTimeClock.time)
+            try writer.append(sampleBuffer, at: frame)
+        }
+        switch result {
         case .written: Task { await recorder.didWrite(channel, source: id) }
         case .failed(let error): Task { await recorder.writerFailed(error, source: id) }
         case .ignored: break
@@ -130,7 +138,7 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
 ///
 /// Architecture (plan.md ADR-1, M1.2, M1.5):
 /// - `SCStreamConfiguration` with `capturesAudio + captureMicrophone`, 48 kHz mono, minimal 2×2 video.
-/// - Two `AudioFileWriter`s with independent timestamp baselines per channel.
+/// - Two WAV writers share one host-clock origin across stream replacements.
 /// - A **watchdog** timer restarts the stream + flushes WAVs if no buffers arrive for `watchdogInterval`.
 ///
 /// All mutable state is confined to this actor; `StreamBridge` / `WriterState` handle
@@ -222,7 +230,7 @@ public actor SCStreamRecorder {
         try mWriter.open()
         writers.install(system: sysWriter, microphone: mWriter)
 
-        let bridge = StreamBridge(recorder: self, writers: writers)
+        let bridge = StreamBridge(recorder: self, writers: writers, origin: CMClock.hostTimeClock.time)
         self.bridge = bridge
         writers.activate(bridge.id)
 
@@ -401,7 +409,8 @@ public actor SCStreamRecorder {
         guard isRecording, captureLease === lease else { return }
 
         do {
-            let bridge = StreamBridge(recorder: self, writers: writers)
+            guard let origin = bridge?.origin else { return }
+            let bridge = StreamBridge(recorder: self, writers: writers, origin: origin)
             let newStream = try await buildStream(delegate: bridge)
             guard isRecording, captureLease === lease else { return }
             self.bridge = bridge

@@ -56,9 +56,7 @@ public final class AudioFileWriter: @unchecked Sendable {
     /// Converts the CMSampleBuffer to `AVAudioPCMBuffer` using the buffer's
     /// embedded format description; resampling is NOT done here — keep 48 kHz
     /// originals and resample at ASR time (plan.md ADR-1).
-    public func append(_ sampleBuffer: CMSampleBuffer) throws {
-        guard let file = audioFile else { throw AudioWriterError.notOpen }
-
+    public func append(_ sampleBuffer: CMSampleBuffer, at frame: AVAudioFramePosition? = nil) throws {
         // Derive the audio format from the sample buffer's format description.
         guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let streamFormat = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)
@@ -85,29 +83,51 @@ public final class AudioFileWriter: @unchecked Sendable {
         )
         guard status == noErr else { throw AudioWriterError.invalidSampleBuffer }
 
-        // If the buffer format matches writeFormat, write directly; otherwise convert.
-        if bufferFormat.sampleRate == writeFormat.sampleRate
-            && bufferFormat.channelCount == writeFormat.channelCount
-        {
-            try file.write(from: pcmBuffer)
-        } else {
-            let resampled = try AudioResampler.resample(pcmBuffer, to: writeFormat)
-            try file.write(from: resampled)
-        }
+        try append(pcmBuffer, at: frame)
     }
 
-    /// Append a pre-formed `AVAudioPCMBuffer` directly (useful for testing and for
-    /// paths that bypass CMSampleBuffer, e.g., the resampler unit test fixture).
-    public func append(_ buffer: AVAudioPCMBuffer) throws {
-        guard let file = audioFile else { throw AudioWriterError.notOpen }
-        if buffer.format.sampleRate == writeFormat.sampleRate
-            && buffer.format.channelCount == writeFormat.channelCount
-        {
-            try file.write(from: buffer)
-        } else {
-            let resampled = try AudioResampler.resample(buffer, to: writeFormat)
-            try file.write(from: resampled)
+    static func frameOffset(at time: CMTime, origin: CMTime, now: CMTime) throws -> AVAudioFramePosition {
+        let offset = CMTimeSubtract(time, origin).convertScale(48000, method: .roundHalfAwayFromZero)
+        guard offset.isNumeric, time.epoch == origin.epoch, now.isNumeric,
+              time <= CMTimeAdd(now, CMTime(seconds: 1, preferredTimescale: 48000)) else {
+            throw AudioWriterError.invalidTimestamp
         }
+        return offset.value
+    }
+
+    public func append(_ buffer: AVAudioPCMBuffer, at position: AVAudioFramePosition? = nil) throws {
+        guard let file = audioFile else { throw AudioWriterError.notOpen }
+        let pcm = buffer.format == writeFormat ? buffer : try AudioResampler.resample(buffer, to: writeFormat)
+        guard let position else { return try file.write(from: pcm) }
+        let end = file.framePosition
+        let count = Int64(pcm.frameLength)
+        guard position > end - count else { return }
+        if position > end {
+            let silence = try Self.zeroBuffer(format: writeFormat)
+            var remaining = position - end
+            while remaining > 0 {
+                silence.frameLength = AVAudioFrameCount(min(remaining, Int64(silence.frameCapacity)))
+                try file.write(from: silence)
+                remaining -= Int64(silence.frameLength)
+            }
+        }
+        let skip = max(0, end - position)
+        guard skip > 0 else { return try file.write(from: pcm) }
+        let length = AVAudioFrameCount(count - skip)
+        guard let tail = AVAudioPCMBuffer(pcmFormat: writeFormat, frameCapacity: length),
+              let dest = tail.floatChannelData, let src = pcm.floatChannelData else {
+            throw AudioWriterError.bufferAllocationFailed
+        }
+        tail.frameLength = length
+        dest[0].update(from: src[0] + Int(skip), count: Int(length))
+        try file.write(from: tail)
+    }
+
+    private static func zeroBuffer(format: AVAudioFormat) throws -> AVAudioPCMBuffer {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384),
+              let samples = buffer.floatChannelData else { throw AudioWriterError.bufferAllocationFailed }
+        samples[0].update(repeating: 0, count: Int(buffer.frameCapacity))
+        return buffer
     }
 
     /// Flush pending writes and close the file. Safe to call more than once.
@@ -122,6 +142,7 @@ public final class AudioFileWriter: @unchecked Sendable {
 
     public enum AudioWriterError: Error, Sendable {
         case notOpen
+        case invalidTimestamp
         case invalidSampleBuffer
         case bufferAllocationFailed
     }
