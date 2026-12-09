@@ -115,6 +115,17 @@ public struct BatchPipeline: Sendable {
         let session = try store.load(id: sessionID)
         let dir = store.directory(for: sessionID)
 
+        // A missing or header-only channel is possible after an interrupted capture.
+        // Opening an existing, malformed WAV must still surface its decoder error.
+        func available(_ filename: String) throws -> Bool {
+            let url = dir.appendingPathComponent(filename)
+            guard FileManager.default.fileExists(atPath: url.path) else { return false }
+            return try AVAudioFile(forReading: url).length > 0
+        }
+        let hasSystem = try config.audioSource != .merged || available(session.systemAudioFile)
+        let hasMic = try config.audioSource != .merged || available(session.micAudioFile)
+        guard hasSystem || hasMic else { throw CaptureError.noRecordedAudio }
+
         // Stage 2 — Transcription.
         // `.merged` (M2.9) produces two transcripts (transcript-system.json + transcript-mic.json)
         // inside a single withModel block so the ASR weights load once. The single-channel
@@ -128,15 +139,19 @@ public struct BatchPipeline: Sendable {
             let opts = ASROptions(languageHint: config.languageHint, wordTimestamps: true)
             switch config.audioSource {
             case .merged:
-                let systemInput = try resampled(session.systemAudioFile, in: dir, sessionID: sessionID)
-                let micInput = try resampled(session.micAudioFile, in: dir, sessionID: sessionID)
+                let systemInput = hasSystem ? try resampled(session.systemAudioFile, in: dir, sessionID: sessionID) : nil
+                let micInput = hasMic ? try resampled(session.micAudioFile, in: dir, sessionID: sessionID) : nil
                 let (sys, mic) = try await host.withModel(
                     key: asr.modelID,
                     load: { try await asrEngine.load(); return asrEngine },
                     unload: { await $0.unload() }
                 ) { engine in
-                    let s = try await engine.transcribe(audioURL: systemInput, options: opts)
-                    let m = try await engine.transcribe(audioURL: micInput, options: opts)
+                    let s: Transcript
+                    if let systemInput { s = try await engine.transcribe(audioURL: systemInput, options: opts) }
+                    else { s = Transcript(segments: []) }
+                    let m: Transcript
+                    if let micInput { m = try await engine.transcribe(audioURL: micInput, options: opts) }
+                    else { m = Transcript(segments: []) }
                     return (s, m)
                 }
                 try writeJSON(sys, to: dir.appendingPathComponent("transcript-system.json"))
@@ -182,14 +197,18 @@ public struct BatchPipeline: Sendable {
         let ownerIntervals: [WordAligner.Interval]
         if shouldRun(.diarization, from: fromStage) {
             progress(Progress(stage: .diarization, message: "Diarizing speakers"))
-            let diarInput = try resampled(diarInputFile, in: dir, sessionID: sessionID)
-            let diarEngine = diarizer
-            diarization = try await host.withModel(
-                key: diarizer.modelID,
-                load: { try await diarEngine.load(); return diarEngine },
-                unload: { await $0.unload() }
-            ) { engine in
-                try await engine.diarize(audioURL: diarInput)
+            if !hasSystem {
+                diarization = Diarization(turns: [])
+            } else {
+                let diarInput = try resampled(diarInputFile, in: dir, sessionID: sessionID)
+                let diarEngine = diarizer
+                diarization = try await host.withModel(
+                    key: diarizer.modelID,
+                    load: { try await diarEngine.load(); return diarEngine },
+                    unload: { await $0.unload() }
+                ) { engine in
+                    try await engine.diarize(audioURL: diarInput)
+                }
             }
             try writeJSON(diarization, to: dir.appendingPathComponent("diarization.json"))
             ownerIntervals = ownerVAD(session: session, in: dir, sessionID: sessionID)
@@ -229,9 +248,12 @@ public struct BatchPipeline: Sendable {
         // Owner anchor: when mic intervals exist, alignment already stamped those words with
         // `config.ownerLabel`, so resolve THAT label to the owner name. Otherwise fall back to
         // the diarizer label that best overlaps the mic intervals.
-        let ownerAnchor: String? = ownerIntervals.isEmpty
-            ? bestOverlapLabel(diarization: diarization, intervals: ownerIntervals)
-            : config.ownerLabel
+        let ownerAnchor: String?
+        if config.audioSource == .merged || !ownerIntervals.isEmpty {
+            ownerAnchor = config.ownerLabel
+        } else {
+            ownerAnchor = bestOverlapLabel(diarization: diarization, intervals: ownerIntervals)
+        }
         let enrollment = (try? EnrollmentStore(store: store, threshold: config.enrollmentThreshold).load()) ?? [:]
         var resolution = SpeakerResolver.resolve(
             transcript: aligned,
@@ -252,26 +274,37 @@ public struct BatchPipeline: Sendable {
         // M3.9: prime the model with the series' previous notes + running state, and — on a real
         // run — refresh that running state inside the same loaded-model block.
         let series = loadSeriesContext(for: session)
-        let notes: MeetingNotes
+        let summarizeStage = shouldRun(.summarization, from: fromStage)
+        var notes: MeetingNotes
         var newSeriesState: String?
-        if shouldRun(.summarization, from: fromStage) {
+        for transcript in [legacyTranscript, systemTranscript, micTranscript].compactMap({ $0 }) {
+            if transcript.segments.contains(where: {
+                !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.words.isEmpty
+            }) { throw MissingWordTiming() }
+        }
+        if !aligned.segments.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            notes = MeetingNotes(tldr: "No speech was transcribed.")
+        } else {
             progress(Progress(stage: .summarization, message: "Summarizing"))
             let result = try await summarize(
                 resolution.transcript, roster: session.event?.attendees ?? [],
                 seriesBlock: series.promptBlock,
-                stateUpdate: series.folderURL != nil ? (series.priorState, session.title) : nil
+                stateUpdate: summarizeStage && series.folderURL != nil ? (series.priorState, session.title) : nil
             )
             notes = result.notes
             newSeriesState = result.newState
+        }
+        if config.audioSource == .merged {
+            if !hasSystem { notes.tldr += "\nSystem audio was unavailable." }
+            else if !hasMic { notes.tldr += "\nMicrophone audio was unavailable." }
+            else if !aligned.words.isEmpty {
+                if systemTranscript?.words.isEmpty == true { notes.tldr += "\nNo speech was transcribed from system audio." }
+                if micTranscript?.words.isEmpty == true { notes.tldr += "\nNo speech was transcribed from the microphone." }
+            }
+        }
+        if summarizeStage {
             try writeNotesMarkdown(notes, to: dir.appendingPathComponent("notes.md"))
             try store.markCompleted(.summarization, for: sessionID)
-        } else {
-            // No structured re-parse from notes.md on resume; recompute is cheap relative to ASR.
-            // This pass only re-derives speaker proposals — don't refresh series state from it.
-            notes = try await summarize(
-                resolution.transcript, roster: session.event?.attendees ?? [],
-                seriesBlock: series.promptBlock, stateUpdate: nil
-            ).notes
         }
 
         // Re-resolve speakers now that the LLM has proposed names (layer 3), then re-attribute.
@@ -379,6 +412,10 @@ public struct BatchPipeline: Sendable {
         try await Self.withTimeout(seconds: config.llmTimeoutSeconds) {
             try await llm.complete(messages: messages, parameters: parameters)
         }
+    }
+
+    private struct MissingWordTiming: LocalizedError {
+        var errorDescription: String? { "Speech was transcribed without the timing needed for speaker alignment." }
     }
 
     private struct LLMTimeoutError: Error, Sendable { let seconds: TimeInterval }

@@ -112,7 +112,12 @@ public final class FluidDiarizer: DiarizerEngine, @unchecked Sendable {
         // process(_:progressCallback:) — memory-mapped file-based path, async throws.
         // Returns DiarizationResult containing segments + optional chunkEmbeddings.
         // Source: https://github.com/FluidInference/FluidAudio/blob/main/Sources/FluidAudio/Diarizer/Offline/Core/OfflineDiarizerManager.swift
-        let result: DiarizationResult = try await manager.process(audioURL)
+        let result: DiarizationResult
+        do {
+            result = try await manager.process(audioURL)
+        } catch OfflineDiarizationError.noSpeechDetected {
+            return Diarization(turns: [])
+        }
 
         return mapToDiarization(result)
     }
