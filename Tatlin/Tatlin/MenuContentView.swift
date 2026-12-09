@@ -38,7 +38,7 @@ struct MenuContentView: View {
                              set: { _ in model.toggle() })) {
             Label("Recording", systemImage: "record.circle")
         }
-        .disabled(!catalog.isReady)   // recording stays available even while a prior session processes
+        .disabled(model.capture == .stopping || model.isStarting || (!catalog.isReady && !model.isRecording))   // recording stays available even while a prior session processes
         .keyboardShortcut("r")
 
         if let url = model.lastOutput {
@@ -91,6 +91,7 @@ struct MenuContentView: View {
     /// rendering isn't available in a native `NSMenu`, so processing/failure detail collapses
     /// to a single line (the SF Symbol carries the state cue).
     private var statusText: String {
+        if model.capture == .stopping { return "Stopping…" }
         if model.isStarting { return "Starting…" }
         if model.isRecording { return "Recording…" }
         switch model.lastResult {

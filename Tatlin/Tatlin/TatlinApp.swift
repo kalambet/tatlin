@@ -64,7 +64,7 @@ private final class TerminationDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.isRecording || model.isStarting else { return .terminateNow }
+        guard model.capture != .idle else { return .terminateNow }
         if !terminating {
             terminating = true
             Task {
