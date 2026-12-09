@@ -32,6 +32,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             modelsTab
                 .tabItem { Label("Models", systemImage: "shippingbox") }
+            RecordingStorageView()
+                .tabItem { Label("Storage", systemImage: "internaldrive") }
             AboutView()
                 .tabItem { Label("About", systemImage: "info.circle") }
         }

@@ -165,6 +165,15 @@ final class AppModel {
         lastResult = .none
         Task {
             do {
+                let free = try RecordingStorage(store: store).availableBytes()
+                if RecordingStorage.isLowSpace(free) {
+                    let alert = NSAlert()
+                    alert.messageText = "Recording storage is low"
+                    alert.informativeText = "Less than 2 GB is available. A long meeting may run out of space."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Record anyway")
+                    guard alert.runModal() == .alertSecondButtonReturn else { capture = .idle; return }
+                }
                 let now = Date()
                 let settings = AppSettings.current()
 
