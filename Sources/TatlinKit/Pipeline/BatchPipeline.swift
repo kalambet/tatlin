@@ -1,3 +1,4 @@
+import Darwin
 import AVFoundation
 import Foundation
 import CryptoKit
@@ -117,7 +118,7 @@ public struct BatchPipeline: Sendable {
         defer { withExtendedLifetime(lease) {} }
         let session = try store.load(id: sessionID)
 
-        let series = loadSeriesContext(for: session)
+        let series = try loadSeriesContext(for: session)
         let inputs = try checkpointInputs(session, directory: dir, series: series)
         let artifacts: [PipelineStage: [String]] = [
             .transcription: config.audioSource == .merged ? ["transcript-system.json", "transcript-mic.json"] : ["transcript.json"],
@@ -378,11 +379,8 @@ public struct BatchPipeline: Sendable {
         updated.lastExport = receipt
         try store.write(updated)
         let outURL = receipt.url
-        // M3.9 series memory: persist the refreshed running state next to the notes.
-        if let folder = series.folderURL, let newSeriesState {
-            try? newSeriesState.write(to: folder.appendingPathComponent("state.md"), atomically: true, encoding: .utf8)
-        }
-        try finish(.output)
+        let snapshot = Session.PublishedMeeting(seriesKey: session.seriesKey, notes: MarkdownComposer.notesBody(notes), state: newSeriesState)
+        try publish(snapshot, for: updated, folder: series.folderURL)
         progress(Progress(stage: .output, message: "Wrote \(outURL.lastPathComponent)"))
         return outURL
     }
@@ -666,30 +664,71 @@ public struct BatchPipeline: Sendable {
         var promptBlock: String?
     }
 
-    private func loadSeriesContext(for session: Session) -> SeriesContext {
-        let inSeries = ((try? store.list()) ?? []).filter { $0.seriesKey == session.seriesKey }
-        // Folder name is pinned to the earliest session's title, so a later rename doesn't fork it.
-        let earliest = inSeries.min { $0.createdAt < $1.createdAt } ?? session
-        let folderName = MarkdownComposer.seriesFolder(title: earliest.event?.title ?? earliest.title,
-                                                        key: session.seriesKey)
-        let folderURL = config.vaultDirectory?.appendingPathComponent(folderName, isDirectory: true)
-        // Previous meeting = most recent OTHER session in the series whose notes exist on disk.
-        let prior = inSeries
-            .filter { $0.id != session.id }
-            .sorted { $0.createdAt > $1.createdAt }
-            .first { FileManager.default.fileExists(atPath: store.directory(for: $0.id).appendingPathComponent("notes.md").path) }
-        let priorNotes = prior.flatMap {
-            try? String(contentsOf: store.directory(for: $0.id).appendingPathComponent("notes.md"), encoding: .utf8)
+    private func loadSeriesContext(for session: Session) throws -> SeriesContext {
+        let inSeries = try store.list().filter { $0.seriesKey == session.seriesKey }
+            .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let earliest = inSeries.first ?? session
+        let folder = config.vaultDirectory.map { vault in
+            let previousFolder = inSeries.compactMap { $0.lastExport?.url.deletingLastPathComponent() }
+                .first { $0.deletingLastPathComponent().standardizedFileURL.path == vault.standardizedFileURL.path }
+            return previousFolder ?? vault.appendingPathComponent(
+                MarkdownComposer.seriesFolder(title: earliest.event?.title ?? earliest.title, key: session.seriesKey),
+                isDirectory: true)
         }
-        let priorState = folderURL.flatMap {
-            try? String(contentsOf: $0.appendingPathComponent("state.md"), encoding: .utf8)
+        let earlier = inSeries.reversed().filter { ($0.createdAt, $0.id) < (session.createdAt, session.id) }
+        var previousNotes: String?
+        var previousState: String?
+        for prior in earlier {
+            if let published = prior.publishedMeeting, published.seriesKey == session.seriesKey {
+                if previousNotes == nil { previousNotes = published.notes }
+                if previousState == nil { previousState = published.state }
+            } else if previousNotes == nil, prior.completedStages.contains(.output) {
+                let url = store.artifactURL(for: prior.id, named: "notes.md")
+                if FileManager.default.fileExists(atPath: url.path) { previousNotes = try String(contentsOf: url, encoding: .utf8) }
+            }
+            if previousState != nil && previousNotes != nil { break }
         }
-        return SeriesContext(
-            folderURL: folderURL,
-            priorNotes: priorNotes,
-            priorState: priorState,
-            promptBlock: SummaryPrompt.seriesContextBlock(priorState: priorState, priorNotes: priorNotes)
-        )
+        return SeriesContext(folderURL: folder, priorNotes: previousNotes, priorState: previousState,
+                             promptBlock: SummaryPrompt.seriesContextBlock(priorState: previousState, priorNotes: previousNotes))
+    }
+
+    private func publish(_ snapshot: Session.PublishedMeeting, for session: Session, folder: URL?) throws {
+        func commit() throws {
+            var updated = session
+            updated.publishedMeeting = snapshot
+            updated.completedStages.insert(.output)
+            try store.write(updated)
+        }
+        guard let folder else { try commit(); return }
+        // Serialize last-state selection and publication across app and CLI processes.
+        let lockURL = folder.appendingPathComponent(".tatlin-series.lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let meetings = try store.list()
+        let stateURL = folder.appendingPathComponent("state.md")
+        // A pre-upgrade state can belong to a newer meeting without a dated snapshot.
+        let newerLegacy = meetings.contains {
+            $0.seriesKey == session.seriesKey && $0.publishedMeeting == nil && $0.completedStages.contains(.output)
+                && ($0.createdAt, $0.id) > (session.createdAt, session.id)
+        }
+        if newerLegacy && FileManager.default.fileExists(atPath: stateURL.path) { try commit(); return }
+        let latest = meetings.filter {
+            $0.id != session.id && $0.publishedMeeting?.seriesKey == session.seriesKey && $0.publishedMeeting?.state != nil
+        }.max { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        let state: String?
+        if let latest, snapshot.state == nil || (latest.createdAt, latest.id) > (session.createdAt, session.id) {
+            state = latest.publishedMeeting?.state
+        } else {
+            state = snapshot.state
+        }
+        if let state {
+            try state.write(to: stateURL, atomically: true, encoding: .utf8)
+        } else if session.publishedMeeting?.state != nil {
+            if FileManager.default.fileExists(atPath: stateURL.path) { try FileManager.default.removeItem(at: stateURL) }
+        }
+        try commit()
     }
 
     private func exportNote(_ markdown: String, for session: Session, in directory: URL) throws -> Session.ExportReceipt {

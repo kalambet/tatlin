@@ -42,6 +42,8 @@
 
 - [x] Fix 10. Simulated a restart at every processing stage and compared the notes with a fresh replay. Output-only retries reused structured notes. Changed output language reran summarization, and a damaged merged-channel transcript or missing legacy provenance restarted transcription. All 107 tests passed.
 
+- [x] Fix 11. Processed three meetings newest-first and retried the oldest. Each summary used only prior published context, and the latest vault state survived. A failed state write left output retryable without another summarization. All 109 tests passed.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

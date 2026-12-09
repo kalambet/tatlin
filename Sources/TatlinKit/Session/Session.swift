@@ -33,6 +33,12 @@ public struct Session: Codable, Sendable {
         public let sha256: String
     }
 
+    struct PublishedMeeting: Codable, Sendable {
+        let seriesKey: String
+        let notes: String
+        let state: String?
+    }
+    var publishedMeeting: PublishedMeeting?
     public var lastExport: ExportReceipt?
     struct ProcessingCheckpoint: Codable, Equatable, Sendable {
         let inputs: [String]
