@@ -260,6 +260,58 @@ struct BatchPipelineTests {
         #expect(missing.snapshot().contains(.transcription))
     }
 
+    @Test("out-of-order series processing uses earlier context and preserves the latest state")
+    func chronologicalState() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let base = try store.load(id: id)
+        let vault = root.appendingPathComponent("vault")
+        let config = BatchPipeline.Config(vaultDirectory: vault, audioSource: .system)
+        for day in [3, 1, 2, 1] {
+            var session = base
+            session.id = "day-\(day)"
+            session.title = session.id
+            session.createdAt = base.createdAt.addingTimeInterval(Double(day) * 86400)
+            session.event?.seriesID = "weekly"
+            let directory = store.directory(for: session.id)
+            if !FileManager.default.fileExists(atPath: directory.path) {
+                _ = try store.create(session)
+                for name in [base.micAudioFile, base.systemAudioFile] {
+                    try FileManager.default.copyItem(at: store.artifactURL(for: id, named: name), to: directory.appendingPathComponent(name))
+                }
+            }
+            let llm = SeriesProbe(day: day)
+            let pipe = BatchPipeline(store: store, asr: StubASREngine(), diarizer: StubDiarizer(), llm: llm, config: config)
+            let url = try await pipe.run(sessionID: session.id)
+            let stateURL = url.deletingLastPathComponent().appendingPathComponent("state.md")
+            #expect(try String(contentsOf: stateURL, encoding: .utf8) == "snapshot-3")
+            let context = await llm.summaryInputs.joined(separator: " ")
+            #expect(!context.contains("snapshot-3"))
+            #expect(context.contains("snapshot-1") == (day == 2))
+        }
+    }
+
+    @Test("a failed series write leaves an output-only retry")
+    func seriesWriteFailure() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = root.appendingPathComponent("vault")
+        let llm = SeriesProbe(day: 1)
+        let pipe = BatchPipeline(store: store, asr: StubASREngine(), diarizer: StubDiarizer(), llm: llm,
+                                 config: .init(vaultDirectory: vault, audioSource: .system))
+        let session = try store.load(id: id)
+        let state = vault.appendingPathComponent(MarkdownComposer.seriesFolder(title: session.title, key: session.seriesKey)).appendingPathComponent("state.md")
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+        try Data([1]).write(to: state.appendingPathComponent("keep"))
+        await #expect(throws: (any Error).self) { try await pipe.run(sessionID: id) }
+        #expect(try !store.load(id: id).completedStages.contains(.output))
+        try FileManager.default.removeItem(at: state)
+        let seen = StageRecorder()
+        _ = try await pipe.run(sessionID: id, fromStage: .output) { seen.record($0.stage) }
+        #expect(seen.snapshot() == [.output])
+        #expect(try String(contentsOf: state, encoding: .utf8) == "snapshot-1")
+    }
+
     @Test("--from-stage resume reuses on-disk artifacts")
     func resume() async throws {
         let (store, id, root) = try makeSession()
@@ -284,5 +336,19 @@ private struct SelectiveASR: ASREngine {
             return Transcript(segments: [])
         }
         return try await StubASREngine().transcribe(audioURL: audioURL, options: options)
+    }
+}
+
+private actor SeriesProbe: LLMEngine {
+    nonisolated let modelID = "series-probe"
+    let day: Int
+    var summaryInputs: [String] = []
+    init(day: Int) { self.day = day }
+    func load() async throws {}
+    func unload() async {}
+    func complete(messages: [LLMMessage], parameters: LLMParameters) async throws -> String {
+        if messages.first?.content.contains("running STATE document") == true { return "snapshot-\(day)" }
+        summaryInputs.append(contentsOf: messages.map(\.content))
+        return try await StubLLMEngine().complete(messages: messages, parameters: parameters)
     }
 }
