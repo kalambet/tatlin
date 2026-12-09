@@ -43,6 +43,7 @@ final class AppModel {
     enum LastResult: Equatable { case none, done, failed(String) }
     private(set) var lastResult: LastResult = .none
 
+    private(set) var exportNotice: String?
     var lastOutput: URL?
     /// ID of the most recently completed (or in-flight) session — drives the M3.5
     /// speaker-naming entry point in the menubar popover.
@@ -86,6 +87,8 @@ final class AppModel {
         // SessionStore only throws on a filesystem failure creating Application Support —
         // unrecoverable at launch, so fail fast.
         self.store = try! SessionStore()
+        lastOutput = UserDefaults.standard.url(forKey: "lastExportURL")
+        exportNotice = UserDefaults.standard.string(forKey: "lastExportNotice")
         refreshResumable()
         Task {
             _ = try? await UNUserNotificationCenter.current()
@@ -284,6 +287,8 @@ final class AppModel {
                 let url = try await runPipeline(job.id)
                 lastResult = .done
                 lastOutput = url
+                UserDefaults.standard.set(url, forKey: "lastExportURL")
+                UserDefaults.standard.set(exportNotice, forKey: "lastExportNotice")
                 lastSessionID = job.id
                 notifyDone(url)
             } catch {
@@ -326,18 +331,12 @@ final class AppModel {
     /// owned by `drainProcessingQueue`; this only reports progress via `processingMessage`.
     private func runPipeline(_ id: String) async throws -> URL {
         let settings = AppSettings.current()
-        log.notice("runPipeline id=\(id, privacy: .public) audioSource=\(settings.audioSource.rawValue, privacy: .public) vault=\(settings.vaultDirectory?.path ?? "(default)", privacy: .public)")
+        log.notice("runPipeline id=\(id, privacy: .public) audioSource=\(settings.audioSource.rawValue, privacy: .public)")
         let modelStore = ModelStore(sessionStoreRoot: store.root)
         let trio = try MLEngineFactory.make(store: modelStore, asrBackend: .parakeet)
 
-        // Sandboxed write to a user-picked vault is only allowed while the security
-        // scope is held. Start on entry, stop on exit; nil-fallback means we'll write
-        // into the session folder instead.
-        let vaultURL: URL? = {
-            guard let url = settings.vaultDirectory,
-                  url.startAccessingSecurityScopedResource() else { return nil }
-            return url
-        }()
+        let access = VaultBookmark.access()
+        let vaultURL = access.directory
         defer { vaultURL?.stopAccessingSecurityScopedResource() }
 
         let config = BatchPipeline.Config(
@@ -351,11 +350,18 @@ final class AppModel {
             store: store, asr: trio.asr, diarizer: trio.diarizer, llm: trio.llm, config: config
         )
 
-        return try await pipeline.run(sessionID: id, fromStage: .output) { progress in
+        let output = try await pipeline.run(sessionID: id, fromStage: .output) { progress in
             Task { @MainActor in
                 self.processingMessage = "[\(progress.stage.rawValue)] \(progress.message)"
             }
         }
+        switch access {
+        case .unavailable(let path):
+            exportNotice = "Vault unavailable (" + path + "). Notes saved in the session folder."
+        case .sessionOnly, .granted:
+            exportNotice = nil
+        }
+        return output
     }
 
     // MARK: - Speaker naming (M3.5)
@@ -429,7 +435,7 @@ final class AppModel {
     private func notifyDone(_ url: URL) {
         let content = UNMutableNotificationContent()
         content.title = "Tatlin — notes ready"
-        content.body = url.lastPathComponent
+        content.body = [exportNotice, url.path].compactMap { $0 }.joined(separator: "\n")
         let request = UNNotificationRequest(
             identifier: UUID().uuidString, content: content, trigger: nil
         )
@@ -473,7 +479,6 @@ final class AppModel {
 /// Snapshot of user settings translated into pipeline types. Single source of truth read by
 /// `runPipeline`, mirroring the `@AppStorage` keys written by `SettingsView`.
 struct AppSettings {
-    var vaultDirectory: URL?
     var audioSource: BatchPipeline.AudioSource
     var outputLanguage: SummaryPrompt.OutputLanguage
     var ownerName: String
@@ -517,7 +522,6 @@ struct AppSettings {
         // stored security-scoped bookmark. A plain path string from @AppStorage is
         // display-only and can't be written to.
         return AppSettings(
-            vaultDirectory: VaultBookmark.resolve(),
             audioSource: source,
             outputLanguage: language,
             ownerName: owner.isEmpty ? "You" : owner,
