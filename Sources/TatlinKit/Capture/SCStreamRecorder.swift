@@ -19,6 +19,8 @@ public enum CaptureError: Error, Sendable {
     case streamStartFailed(underlying: Error)
     /// The stream stalled (no buffers received for the watchdog interval) and
     /// could not be restarted.
+    case noRecordedAudio
+    case sessionInUse
     case streamStalledUnrecoverable
 }
 
@@ -129,6 +131,7 @@ public actor SCStreamRecorder {
     private var bridge: StreamBridge?
     private let writers = WriterState()
 
+    private var captureLease: CaptureLease?
     private var sessionID: String?
     private var store: SessionStore?
 
@@ -170,6 +173,12 @@ public actor SCStreamRecorder {
     public func start(session: Session, store: SessionStore) async throws {
         guard !isRecording else { return }
 
+        guard let lease = try CaptureLease(directory: store.directory(for: session.id)) else { throw CaptureError.sessionInUse }
+        captureLease = lease
+        defer { if !isRecording { finalizeWriters(); captureLease = nil } }
+        var active = try store.load(id: session.id)
+        active.captureStatus = .recording
+        try store.write(active)
         self.sessionID = session.id
         self.store = store
 
@@ -229,11 +238,10 @@ public actor SCStreamRecorder {
         // Finalize writers after stopCapture returns (no more callbacks in flight).
         finalizeWriters()
 
-        if let id = sessionID, let store {
-            try store.markCompleted(.capture, for: id)
+        defer { captureLease = nil; sessionID = nil; store = nil }
+        if let id = sessionID, let store, try !store.finishCapture(id: id, interrupted: false) {
+            throw CaptureError.noRecordedAudio
         }
-        sessionID = nil
-        store = nil
     }
 
     // MARK: - Internal callbacks (called from StreamBridge via Task)
@@ -366,6 +374,8 @@ public actor SCStreamRecorder {
                 watchdogTask = nil
                 finalizeWriters()
                 bridge = nil
+                if let sessionID, let store { _ = try? store.finishCapture(id: sessionID, interrupted: true) }
+                captureLease = nil
                 onUnrecoverableFailure?(.streamStalledUnrecoverable)
                 return
             }

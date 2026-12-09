@@ -18,6 +18,8 @@ public struct Session: Codable, Sendable {
     /// Sortable identifier, also the directory name, e.g. "2026-06-18T143000Z".
     public var id: String
     public var createdAt: Date
+    public enum CaptureStatus: String, Codable, Sendable { case recording, interrupted, finished, empty }
+    public var captureStatus: CaptureStatus?
     public var endedAt: Date?
     /// Resolved display name: calendar event title when matched, else a timestamped default.
     public var title: String
