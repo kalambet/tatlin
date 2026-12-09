@@ -92,3 +92,35 @@ struct SessionStoreTests {
         #expect(Session.makeID(for: date).hasSuffix("Z"))
     }
 }
+
+@Test func recordingCleanupIsLimitedToCompletedSessionAudio() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = try SessionStore(root: root)
+    let storage = RecordingStorage(store: store)
+    #expect(RecordingStorage.isLowSpace(1000))
+    #expect(!RecordingStorage.isLowSpace(3_000_000_000))
+    let pending = Session(id: "test", createdAt: Date(), title: "Test", completedStages: [.capture])
+    let dir = try store.create(pending)
+    let raw = dir.appendingPathComponent("raw-mic.wav")
+    let notes = dir.appendingPathComponent("notes.md")
+    let external = root.appendingPathComponent("vault.md")
+    let model = root.appendingPathComponent("model")
+    for url in [raw, notes, external, model] { try Data(repeating: 1, count: 8192).write(to: url) }
+    let link = dir.appendingPathComponent("raw-system.wav")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: external)
+    #expect(throws: CaptureError.self) { try storage.removeAudio(id: pending.id) }
+    try store.markCompleted(.output, for: pending.id)
+    #expect(try storage.rows().first!.removableBytes > 0)
+    do {
+        let candidate = try CaptureLease(directory: dir)
+        let lease = try #require(candidate)
+        withExtendedLifetime(lease) {
+            #expect(throws: CaptureError.self) { try storage.removeAudio(id: pending.id) }
+        }
+    }
+    try storage.removeAudio(id: pending.id)
+    #expect(!FileManager.default.fileExists(atPath: raw.path))
+    for url in [notes, external, model, link] { #expect(FileManager.default.fileExists(atPath: url.path)) }
+    #expect(try storage.rows().first!.removableBytes == 0)
+}

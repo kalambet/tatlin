@@ -258,3 +258,9 @@ Attach the stapled `build/release/Tatlin.dmg` to a GitHub Release.
 | `tatlin eval wer --reference --hypothesis` | ✅ working |
 | `tatlin run <id> [--from-stage] [--vault] [--source system\|mic] [--stub]` | ✅ verified end-to-end with real engines (Xcode binary; 2026-06-19). `--stub` works under `swift run`. Use `--source mic` for in-person (system channel silent) |
 | `tatlin transcribe <audio> [--model-key]` | ✅ real Parakeet ASR verified (via Xcode-built binary) |
+
+## Back up meetings and reclaim space
+
+Settings → Storage shows the space used by each meeting and opens its session folder in Finder. Back up the entire sessions directory, including raw audio, transcripts, notes and session.json, to preserve recovery and reprocessing. Back up your chosen vault separately to keep exported notes and manual edits. Copy speakers.json alongside sessions if you use speaker enrollment.
+
+Tatlin keeps recordings by default. Remove audio on a completed session deletes that session’s raw and resampled audio after confirmation. The saved notes, transcripts and model files remain available. Restore the audio from your backup to run speech recognition again.
