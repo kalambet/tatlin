@@ -34,6 +34,8 @@
 
 - [x] Fix 6 passed 101 tests and the arm64 Release build. Offline MLX Parakeet, FluidAudio and Qwen replay produced 9 owner spans for mic-only speech, 11 remote spans for system-only speech, and 20 spans with both active. Both-silent yielded zero spans, no action items, and no series state update. Regression tests also covered a missing channel and malformed audio.
 
+- [x] Fix 7. Verified the existing 3 Parakeet files and 17 Qwen assets offline without downloading weights. Tests cover missing bytes, same-size corruption, verification receipts and valid legacy reuse. The optional Voxtral inventory includes its required tokenizer and loader-compatible fp16 conversion.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance
