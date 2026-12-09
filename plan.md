@@ -32,6 +32,8 @@
 
 - [x] Fix 5. All 99 tests and the arm64 Release build passed. Two real WAVs matched the expected sample positions after reversed delivery, gaps, overlap and a replacement timebase. The live laptop test captured three chirps. Matched-filter onsets were 4.55100, 5.50108 and 6.80158 seconds on system audio and 4.61358, 5.56067 and 6.86083 seconds on the microphone. The acoustic path lagged by 59–63 ms with a 3.3 ms spread. This checks relative timing over the short playback on the active route. A physical Bluetooth route change remains part of final laptop acceptance.
 
+- [x] Fix 6 passed 101 tests and the arm64 Release build. Offline MLX Parakeet, FluidAudio and Qwen replay produced 9 owner spans for mic-only speech, 11 remote spans for system-only speech, and 20 spans with both active. Both-silent yielded zero spans, no action items, and no series state update. Regression tests also covered a missing channel and malformed audio.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

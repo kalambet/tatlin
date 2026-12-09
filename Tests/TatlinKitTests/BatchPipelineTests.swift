@@ -115,6 +115,48 @@ struct BatchPipelineTests {
                 "legacy transcript.json should not be written in .merged mode")
     }
 
+    @Test("silent channels preserve the other transcript and explain its coverage")
+    func mergedSilence() async throws {
+        for quiet in [Set(["mic"]), Set(["system"]), Set(["mic", "system"])] {
+            let (store, id, root) = try makeSession()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let pipeline = BatchPipeline(store: store, asr: SelectiveASR(quiet: quiet),
+                                         diarizer: StubDiarizer(), llm: StubLLMEngine(),
+                                         config: .init(audioSource: .merged))
+            let output = try await pipeline.run(sessionID: id)
+            let note = try String(contentsOf: output, encoding: .utf8)
+            if quiet.count == 2 {
+                #expect(note.contains("No speech was transcribed."))
+                #expect(!note.contains("- [ ]"))
+                #expect(!note.contains("Welcome everyone"))
+            } else {
+                #expect(note.contains("Welcome everyone"))
+                if quiet.contains("system") {
+                    #expect(note.contains("No speech was transcribed from system audio."))
+                    #expect(note.contains("**You:**"))
+                } else {
+                    #expect(note.contains("No speech was transcribed from the microphone."))
+                    #expect(!note.contains("**You:**"))
+                }
+            }
+        }
+    }
+
+    @Test("missing system audio keeps microphone speech while malformed system audio fails")
+    func unavailableChannel() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = store.artifactURL(for: id, named: "raw-system.wav")
+        try FileManager.default.removeItem(at: source)
+        let runner = pipeline(store, audioSource: .merged)
+        let output = try await runner.run(sessionID: id)
+        let note = try String(contentsOf: output, encoding: .utf8)
+        #expect(note.contains("System audio was unavailable."))
+        #expect(note.contains("**You:**"))
+        try Data("invalid WAV".utf8).write(to: source)
+        await #expect(throws: (any Error).self) { try await runner.run(sessionID: id) }
+    }
+
     @Test("owner anchor relabels the mic-aligned cluster to the owner name")
     func ownerAnchor() async throws {
         let (store, id, root) = try makeSession()
@@ -174,5 +216,18 @@ struct BatchPipelineTests {
         // Resume from alignment: should succeed reading transcript.json + diarization.json.
         let outURL = try await pipeline(store).run(sessionID: id, fromStage: .alignment)
         #expect(FileManager.default.fileExists(atPath: outURL.path))
+    }
+}
+
+private struct SelectiveASR: ASREngine {
+    let modelID = "selective-test-asr"
+    let quiet: Set<String>
+    func load() async throws {}
+    func unload() async {}
+    func transcribe(audioURL: URL, options: ASROptions) async throws -> Transcript {
+        if quiet.contains(where: { audioURL.lastPathComponent.contains($0) }) {
+            return Transcript(segments: [])
+        }
+        return try await StubASREngine().transcribe(audioURL: audioURL, options: options)
     }
 }
