@@ -23,6 +23,7 @@ struct SettingsView: View {
 
     @Environment(ModelCatalog.self) private var catalog
     @Environment(\.openWindow) private var openWindow
+    @State private var bookmarkError: String?
     @State private var loginItem = LoginItem()
 
     var body: some View {
@@ -66,6 +67,7 @@ struct SettingsView: View {
                         }
                     }
                 }
+                if let bookmarkError { Text(bookmarkError).foregroundStyle(.red) }
                 Picker("Output language", selection: $outputLanguage) {
                     Text("Match meeting").tag("match")
                     Text("English").tag("english")
@@ -195,8 +197,9 @@ struct SettingsView: View {
             do {
                 try VaultBookmark.save(url)
                 vaultPath = url.path
+                bookmarkError = nil
             } catch {
-                NSSound.beep()
+                bookmarkError = error.localizedDescription
             }
         }
     }

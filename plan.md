@@ -44,6 +44,8 @@
 
 - [x] Fix 11. Processed three meetings newest-first and retried the oldest. Each summary used only prior published context, and the latest vault state survived. A failed state write left output retryable without another summarization. All 109 tests passed.
 
+- [x] Fix 12. A two-process macOS bookmark check detected a removed disposable vault after relaunch and retained its display path. The app persists the last output and fallback notice, offers Finder reveal and folder selection, and requests app-scoped bookmark access. All 109 tests and the arm64 Release build passed.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

@@ -41,7 +41,13 @@ struct MenuContentView: View {
         .disabled(model.capture == .stopping || model.isStarting || (!catalog.isReady && !model.isRecording))   // recording stays available even while a prior session processes
         .keyboardShortcut("r")
 
+        if let notice = model.exportNotice {
+            Text(notice)
+            SettingsLink { Label("Choose vault folder…", systemImage: "folder") }
+        }
         if let url = model.lastOutput {
+            Button("Show last notes in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+
             Button {
                 openInObsidian(url)
             } label: {

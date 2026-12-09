@@ -18,14 +18,14 @@ enum VaultBookmark {
         UserDefaults.standard.string(forKey: displayKey) ?? ""
     }
 
-    static func save(_ url: URL) throws {
+    static func save(_ url: URL, defaults: UserDefaults = .standard) throws {
         let data = try url.bookmarkData(
             options: [.withSecurityScope],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         )
-        UserDefaults.standard.set(data, forKey: bookmarkKey)
-        UserDefaults.standard.set(url.path, forKey: displayKey)
+        defaults.set(data, forKey: bookmarkKey)
+        defaults.set(url.path, forKey: displayKey)
     }
 
     static func clear() {
@@ -33,26 +33,36 @@ enum VaultBookmark {
         UserDefaults.standard.removeObject(forKey: displayKey)
     }
 
-    /// Resolve to a URL or return `nil` if no bookmark is stored / bookmark is
-    /// irrecoverably stale. On a recoverable-stale result we briefly acquire
-    /// access to rebuild the bookmark before returning.
-    static func resolve() -> URL? {
-        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
-        var isStale = false
-        do {
-            let url = try URL(
-                resolvingBookmarkData: data,
-                options: [.withSecurityScope],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            )
-            if isStale, url.startAccessingSecurityScopedResource() {
-                defer { url.stopAccessingSecurityScopedResource() }
-                try? save(url)
-            }
-            return url
-        } catch {
+    enum Access {
+        case sessionOnly
+        case unavailable(String)
+        case granted(URL)
+
+        var directory: URL? {
+            if case .granted(let url) = self { return url }
             return nil
         }
+    }
+
+    /// The caller holds a granted scope through export and releases it afterwards.
+    static func access(defaults: UserDefaults = .standard) -> Access {
+        let path = defaults.string(forKey: displayKey) ?? ""
+        guard let data = defaults.data(forKey: bookmarkKey) else {
+            return path.isEmpty ? .sessionOnly : .unavailable(path)
+        }
+        var stale = false
+        do {
+            let url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
+                              relativeTo: nil, bookmarkDataIsStale: &stale)
+            guard url.startAccessingSecurityScopedResource() else { return .unavailable(path) }
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue,
+                  FileManager.default.isWritableFile(atPath: url.path) else {
+                url.stopAccessingSecurityScopedResource()
+                return .unavailable(path)
+            }
+            if stale { try? save(url, defaults: defaults) }
+            return .granted(url)
+        } catch { return .unavailable(path) }
     }
 }
