@@ -262,8 +262,6 @@ private struct ModelRow: View {
         case .failed:
             Button("Retry") { catalog.download(row.id) }
                 .buttonStyle(.bordered)
-        case .autoManaged:
-            EmptyView()
         }
     }
 
@@ -293,11 +291,6 @@ private struct ModelRow: View {
                 .foregroundStyle(.orange)
                 .lineLimit(1)
                 .help(message)
-        case .autoManaged:
-            Label("Auto-managed", systemImage: "wand.and.stars")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help("Downloaded and compiled by FluidAudio on first use.")
         }
     }
 

@@ -51,7 +51,8 @@ public struct ModelStore: Sendable {
 
     /// `<root>/models/<kind>/<key>/`
     public func directory(for spec: ModelSpec) -> URL {
-        kindDir(for: spec.kind).appendingPathComponent(spec.key, isDirectory: true)
+        let folder = spec.key == ModelManifest.diarizer ? "speaker-diarization" : spec.key
+        return kindDir(for: spec.kind).appendingPathComponent(folder, isDirectory: true)
     }
 
     /// Absolute URL for one file within a model's local directory.

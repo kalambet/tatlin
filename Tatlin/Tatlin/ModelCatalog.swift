@@ -32,21 +32,14 @@ final class ModelCatalog {
             case available
             case downloading
             case failed(String)
-            /// FluidAudio's diarizer — provisioned by the engine itself, nothing to download.
-            case autoManaged
+
         }
     }
 
     private(set) var rows: [Row] = []
 
-    /// True when the pipeline has at least one installed ASR engine and one installed
-    /// summarizer. Diarization is provisioned by FluidAudio at runtime (`.autoManaged`),
-    /// so it is intentionally not part of this gate.
     var isReady: Bool {
-        let required: [ModelKind] = [.asr, .llm]
-        return required.allSatisfy { kind in
-            rows.contains { $0.spec.kind == kind && $0.state == .installed }
-        }
+        ModelManifest.isReady(installedKeys: Set(rows.filter { $0.state == .installed }.map(\.id)))
     }
 
     private let store: ModelStore
@@ -62,14 +55,7 @@ final class ModelCatalog {
 
     func refresh() {
         rows = ModelManifest.default.map { spec in
-            let state: Row.State
-            if spec.files.isEmpty {
-                state = .autoManaged
-            } else if store.isVerified(spec) {
-                state = .installed
-            } else {
-                state = .available
-            }
+            let state: Row.State = store.isVerified(spec) ? .installed : .available
             return Row(spec: spec, state: state)
         }
     }

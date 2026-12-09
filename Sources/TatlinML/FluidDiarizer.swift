@@ -83,13 +83,15 @@ public final class FluidDiarizer: DiarizerEngine, @unchecked Sendable {
         let config = OfflineDiarizerConfig()
         let m = OfflineDiarizerManager(config: config)
 
-        // prepareModels downloads/compiles CoreML models.
-        // Pass our ModelStore directory so downloads land in Application Support.
-        // Source: https://github.com/FluidInference/FluidAudio/blob/main/Sources/FluidAudio/Diarizer/Offline/Core/OfflineDiarizerManager.swift
-        try await m.prepareModels(directory: modelDirectory)
+        _ = Self.configureOffline
+        let models = try await OfflineDiarizerModels.load(from: modelDirectory)
+        m.initialize(models: models)
 
         manager = m
     }
+
+    // Runtime inference only reads assets installed by the explicit model download flow.
+    private static let configureOffline: Void = { DownloadUtils.enforceOffline = true }()
 
     public func unload() {
         manager = nil
