@@ -36,6 +36,8 @@
 
 - [x] Fix 7. Verified the existing 3 Parakeet files and 17 Qwen assets offline without downloading weights. Tests cover missing bytes, same-size corruption, verification receipts and valid legacy reuse. The optional Voxtral inventory includes its required tokenizer and loader-compatible fp16 conversion.
 
+- [x] Fix 8. Downloaded the pinned diarizer into a disposable installation alongside the verified Parakeet and Qwen files. Two fresh processes with outbound TCP and UDP blocked each produced 20 aligned spans and exported notes through all seven stages. The readiness regression rejects a Voxtral-only install.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

@@ -34,12 +34,7 @@ struct ModelsList: AsyncParsableCommand {
         print(String(repeating: "-", count: 85))
 
         for spec in catalogue {
-            let status: String
-            if spec.files.isEmpty {
-                status = "FluidAudio-managed"   // provisioned by the diarizer itself, not Tatlin
-            } else {
-                status = store.isVerified(spec) ? "verified" : (store.isPresent(spec) ? "needs verification" : "available")
-            }
+            let status = store.isVerified(spec) ? "verified" : (store.isPresent(spec) ? "needs verification" : "available")
             print(row(spec.key, spec.kind.rawValue, spec.license, status))
         }
     }
@@ -60,6 +55,7 @@ struct ModelsDownload: AsyncParsableCommand {
 
     @Argument(help: "Model key from the manifest (see `tatlin models list`).")
     var key: String
+    @Option(help: "Application data root containing the models directory.") var root: String?
 
     func run() async throws {
         guard let spec = ModelManifest.default.first(where: { $0.key == key }) else {
@@ -67,14 +63,7 @@ struct ModelsDownload: AsyncParsableCommand {
             throw ExitCode.failure
         }
 
-        guard !spec.files.isEmpty else {
-            print("\(spec.key) is managed by FluidAudio — it is downloaded and compiled "
-                + "automatically the first time diarization runs (FluidDiarizer.load()). "
-                + "Nothing to download here.")
-            return
-        }
-
-        let store = try makeModelStore()
+        let store = try root.map { ModelStore(root: URL(fileURLWithPath: $0)) } ?? makeModelStore()
         print("Downloading \(spec.displayName)...")
         let downloader = ModelDownloader(store: store)
 

@@ -19,3 +19,11 @@ import Testing
     #expect(!store.isVerified(spec))
     #expect(throws: ModelVerificationError.self) { try store.verify(spec) }
 }
+
+@Test func readinessRequiresTheProductionEngines() {
+    let optional = "voxtral-mini-4b-realtime-2602"
+    #expect(!ModelManifest.isReady(installedKeys: [optional]))
+    #expect(!ModelManifest.isReady(installedKeys: [optional, ModelManifest.diarizer, ModelManifest.summarizer]))
+    #expect(!ModelManifest.isReady(installedKeys: [ModelManifest.parakeet, ModelManifest.summarizer]))
+    #expect(ModelManifest.isReady(installedKeys: [ModelManifest.parakeet, ModelManifest.diarizer, ModelManifest.summarizer]))
+}

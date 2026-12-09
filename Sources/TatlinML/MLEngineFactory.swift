@@ -74,7 +74,7 @@ public enum MLEngineFactoryError: Error, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .missingModel(let key): "Required model '\(key)' is missing from the catalogue."
+        case .missingModel(let key): "Required model '\(key)' is unavailable or needs verification."
         }
     }
 }
@@ -125,26 +125,23 @@ public enum MLEngineFactory {
         catalogue: [ModelSpec] = ModelManifest.default,
         asrBackend: ASRBackend = .parakeet
     ) throws -> (asr: any ASREngine, diarizer: any DiarizerEngine, llm: any LLMEngine) {
-        // Resolve spec by key from the catalogue.
-        func dir(key: String) -> URL? {
-            catalogue.first(where: { $0.key == key }).map { store.directory(for: $0) }
+        func verifiedDirectory(_ key: String) throws -> URL {
+            guard let spec = catalogue.first(where: { $0.key == key }) else {
+                throw MLEngineFactoryError.missingModel(key: key)
+            }
+            if !store.isVerified(spec) { try store.verify(spec) }
+            return store.directory(for: spec)
         }
-
-        // Parakeet (ASR) and Qwen (LLM) are mandatory; a missing key means a misconfigured
-        // catalogue or an un-downloaded model — throw a clear error instead of crashing on `!`.
-        guard let parakeetDir = dir(key: "parakeet-tdt-0.6b-v3") else {
-            throw MLEngineFactoryError.missingModel(key: "parakeet-tdt-0.6b-v3")
+        let asrKey = switch asrBackend {
+        case .parakeet: ModelManifest.parakeet
+        case .voxtral: "voxtral-mini-4b-realtime-2602"
+        case .whisperKit: "whisperkit-large-v3"
         }
-        guard let qwenDir = dir(key: "qwen3-30b-a3b-instruct-2507-mlx-8bit") else {
-            throw MLEngineFactoryError.missingModel(key: "qwen3-30b-a3b-instruct-2507-mlx-8bit")
-        }
-
-        let dirs = EngineDirectories(
-            parakeet:   parakeetDir,
-            voxtral:    dir(key: "voxtral-mini-4b-realtime-2602"),
-            whisperKit: dir(key: "whisperkit-large-v3"),
-            diarizer:   dir(key: "speaker-diarization-community-1"),
-            qwen:       qwenDir
+        let asrDirectory = try verifiedDirectory(asrKey)
+        let dirs = try EngineDirectories(
+            parakeet: asrDirectory, voxtral: asrDirectory, whisperKit: asrDirectory,
+            diarizer: verifiedDirectory(ModelManifest.diarizer).deletingLastPathComponent(),
+            qwen: verifiedDirectory(ModelManifest.summarizer)
         )
         return make(directories: dirs, asrBackend: asrBackend)
     }

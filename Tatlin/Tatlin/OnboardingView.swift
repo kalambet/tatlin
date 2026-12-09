@@ -135,14 +135,17 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("On-device models")
                 .font(.title3.bold())
-            Text("Tatlin uses Parakeet (ASR, ~2.5 GB) and Qwen3 (summarizer, ~32 GB). You can start with just Parakeet — the menubar app will block recording until both are installed, but you can download Qwen3 later from Settings → Models without losing progress.")
+            Text("Install Parakeet for transcription, FluidAudio for speaker identification, and Qwen for notes. Tatlin verifies each download before recording becomes available.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             ForEach(catalog.rows) { row in
-                if !row.spec.files.isEmpty {
+                if ModelManifest.requiredKeys.contains(row.id) {
                     HStack {
-                        Text(row.spec.key).font(.callout.monospaced())
+                        VStack(alignment: .leading) {
+                            Text(row.spec.key).font(.callout.monospaced())
+                            Text(ByteCountFormatter.string(fromByteCount: row.totalBytes, countStyle: .file)).font(.caption)
+                        }
                         Spacer()
                         statusLabel(row.state)
                         actionButton(row)
@@ -164,7 +167,6 @@ struct OnboardingView: View {
         case .available:    Label("Not downloaded", systemImage: "arrow.down.circle").foregroundStyle(.secondary).font(.caption)
         case .downloading:  Text("Downloading…").font(.caption).foregroundStyle(.secondary)
         case .failed(let m):Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption).lineLimit(1)
-        case .autoManaged:  Label("Auto-managed", systemImage: "wand.and.stars").foregroundStyle(.secondary).font(.caption)
         }
     }
 
@@ -173,7 +175,7 @@ struct OnboardingView: View {
         case .available, .failed:
             Button("Download") { catalog.download(row.id) }
                 .buttonStyle(.bordered)
-        case .downloading, .installed, .autoManaged:
+        case .downloading, .installed:
             EmptyView()
         }
     }
