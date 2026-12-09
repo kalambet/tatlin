@@ -219,6 +219,47 @@ struct BatchPipelineTests {
         #expect(try String(contentsOf: legacy, encoding: .utf8) == "legacy")
     }
 
+    @Test("resuming each interrupted stage matches a fresh replay")
+    func resumeEachStage() async throws {
+        for stage in PipelineStage.allCases where stage != .capture {
+            let (store, id, root) = try makeSession()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let pipe = pipeline(store, audioSource: .merged)
+            let first = try await pipe.run(sessionID: id)
+            let expected = try Data(contentsOf: first)
+            var interrupted = try store.load(id: id)
+            interrupted.completedStages = Set(PipelineStage.allCases.prefix { $0 != stage })
+            try store.write(interrupted)
+            let recorder = StageRecorder()
+            let output = try await pipe.run(sessionID: id, fromStage: .output) { recorder.record($0.stage) }
+            #expect(try Data(contentsOf: output) == expected)
+            #expect(recorder.snapshot() == Set(PipelineStage.allCases.drop { $0 != stage }))
+        }
+    }
+
+    @Test("changed settings, corrupt artifacts, and legacy sessions rewind safely")
+    func invalidateCheckpoints() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pipe = pipeline(store, audioSource: .merged)
+        _ = try await pipe.run(sessionID: id)
+        let changed = BatchPipeline(store: store, asr: StubASREngine(), diarizer: StubDiarizer(), llm: StubLLMEngine(),
+                                    config: .init(outputLanguage: .pinned("Deutsch"), audioSource: .merged))
+        let settings = StageRecorder()
+        _ = try await changed.run(sessionID: id, fromStage: .output) { settings.record($0.stage) }
+        #expect(settings.snapshot() == [.summarization, .output])
+        try Data("damaged".utf8).write(to: store.directory(for: id).appendingPathComponent("transcript-mic.json"))
+        let damaged = StageRecorder()
+        _ = try await changed.run(sessionID: id, fromStage: .output) { damaged.record($0.stage) }
+        #expect(damaged.snapshot().contains(.transcription))
+        var legacy = try store.load(id: id)
+        legacy.processingCheckpoints = nil
+        try store.write(legacy)
+        let missing = StageRecorder()
+        _ = try await changed.run(sessionID: id, fromStage: .output) { missing.record($0.stage) }
+        #expect(missing.snapshot().contains(.transcription))
+    }
+
     @Test("--from-stage resume reuses on-disk artifacts")
     func resume() async throws {
         let (store, id, root) = try makeSession()

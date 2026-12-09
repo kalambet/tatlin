@@ -351,7 +351,7 @@ final class AppModel {
             store: store, asr: trio.asr, diarizer: trio.diarizer, llm: trio.llm, config: config
         )
 
-        return try await pipeline.run(sessionID: id) { progress in
+        return try await pipeline.run(sessionID: id, fromStage: .output) { progress in
             Task { @MainActor in
                 self.processingMessage = "[\(progress.stage.rawValue)] \(progress.message)"
             }
