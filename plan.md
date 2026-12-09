@@ -1,4 +1,37 @@
-# Tatlin model evaluation plan
+# Tatlin implementation plan
+
+## Personal release repair series
+
+**Approved 9 December 2026.** Base each fix on current GitHub main after its predecessor lands. Use a separate branch, regression check and PR per row. Keep the approved summarizer and shipping Parakeet backend. Use the existing pilot to evaluate recognition separately. The deliverable is a Developer ID–signed Tatlin.app built from the integrated fixes and installed in /Applications.
+
+| Order | Fix and primary code | Acceptance before integration |
+|---|---|---|
+| 1 | **Preserve vault notes.** In `MarkdownComposer` and `BatchPipeline.outputURL`, persist a session-specific destination and disambiguate series by stable identity. Leave legacy exports in place. On retry, compare the previously exported digest and preserve externally edited content, including when ownership of an old path is unknown. | Two dates with one title and two different series with colliding titles produce distinct notes. Re-run a session after editing its export. The edit survives. |
+| 2 | **Recover interrupted capture.** In `SCStreamRecorder`, `SessionStore`, `AppModel` and the Quit path, persist interruption and discover usable partial audio on launch, including legacy sessions without a capture marker. Distinguish active recordings, empty sessions and repairable files. | Normal Quit drains the writer. Forced termination with readable audio offers recovery after relaunch. An empty file is never reported as a successful recording. |
+| 3 | **Surface audio write failure.** Propagate write/conversion failures from the stream callbacks to the recorder; update write health only after successful appends. Finalize what was saved and expose an actionable error in the menu. | Inject a failing writer for each channel. A continued callback stream cannot leave a failed recording showing healthy. |
+| 4 | **Serialize Stop and stream restarts.** Add a stopping state to `AppModel`; bind recorder callbacks and post-await state changes to their session/generation in `SCStreamRecorder`. | Repeated Stop, Start during Stop, and Stop during an in-flight route restart cannot discard the next session or restart the old one. |
+| 5 | **Align mic and system capture clocks.** In `SCStreamRecorder` and `AudioFileWriter`, use one presentation-time origin, preserve delayed starts and gaps, and handle discontinuities on device changes. Keep earlier recordings readable. | Inject delayed first buffers, gaps and a route restart. Compare marker positions in both resulting WAVs to the input timeline. Repeat the marker test on the laptop. |
+| 6 | **Handle silence in merged mode.** In `BatchPipeline` and the FluidAudio adapter, distinguish a no-speech result from a decoder or I/O failure. Preserve a usable single channel and explain missing audio. | Real-engine replay for mic-only and remote-only speech, both active and both silent. Preserve owner attribution and avoid invented notes on silence. |
+| 7 | **Verify model downloads.** Pin production snapshots and digests in `ModelManifest`, complete the optional Voxtral tokenizer inventory, and update `ModelDownloader`, `ModelStore` and the CLI verification path. Reuse matching legacy files after verification. | Check missing, corrupt and valid assets. A valid installation can verify offline without downloading duplicate weights. |
+| 8 | **Make readiness match actual engines.** Use the selected Parakeet, FluidAudio and Qwen configuration consistently in `ModelCatalog`, `MLEngineFactory` and onboarding. Prepare the diarizer in its intended cache and smoke-test actual loading. | A Voxtral-only ASR install stays incomplete. A fresh required-model installation and a disconnected relaunch can process the short replay without fetching anything. |
+| 9 | **Publish resampling output atomically.** In `AudioResampler` and `BatchPipeline.resampled`, use a sibling temporary file and verify completeness/source identity before reuse. | Interrupt conversion and retry. The full audio survives, including when a partial legacy cache already exists. |
+| 10 | **Resume from valid checkpoints.** In `SessionStore`, `BatchPipeline` and the menu Resume path, retain the earliest safe restart stage and the processing configuration. Invalidate dependent stages when input or settings change. | Interrupt each stage and compare with a fresh replay. Earlier sessions lacking provenance take a conservative restart path. |
+| 11 | **Keep recurring-meeting state chronological.** In `BatchPipeline.loadSeriesContext` and state persistence, use prior sessions valid for that date and prevent an older retry from advancing or rolling back newer state. Surface state-write failures. | Process meetings out of order and rerun the oldest. Each receives only earlier context and the latest valid state survives. |
+| 12 | **Expose the actual export destination.** Update `VaultBookmark` and `AppModel` to distinguish a chosen vault losing access from a session-only configuration. Offer the saved file and folder re-selection. | Revoke/move the selected folder and relaunch. Local data survives, and the UI explains exactly where it went. |
+| 13 | **Manage recording storage.** In session settings, show actual on-disk usage, reveal session files, warn on low capacity and offer explicit cleanup with scope and confirmation. Default to keeping recordings. Document backup of raw audio, session metadata and edited exports. | Test low-space handling and cleanup in a disposable store. Active/recoverable sessions, models and external vault notes are protected from accidental deletion. |
+| 14 | **Automate regression checks.** Add macOS CI for the pinned package tests, Release app build and a disposable fixture replay. Use local verified weights for the full offline acceptance run. | A fresh checkout reproduces checks; PRs expose build and regression failures. No credentials, real meetings or large weights enter CI artifacts. |
+| 15 | **Sign and verify the actual distributable.** Update `scripts/release.sh`, its configuration and `BRINGUP.md`. Archive/export Release with the team's Developer ID Application identity, hardened runtime, timestamp and production entitlements. Verify the signed app, install it in /Applications and verify the installed copy. | Record source SHA, build version, signing identity, signature verification and installed app path. |
+
+For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
+
+### Signed-build acceptance
+
+- [ ] On the integrated commit, run the full package suite, clean Release build, offline fixture replay and the regression cases above.
+- [ ] Verify the Developer ID Application signing identity and its private key.
+- [ ] Install the signed app in /Applications, verify the installed app and exercise signed-app permissions, offline onboarding, vault access after relaunch and two same-title exports in a disposable vault.
+- [ ] On the meeting laptop, verify a real remote call with distinct mic and remote speech, delayed playback and overlap. Check interruption recovery, an AirPods route change and the end of one representative long meeting. Record which checks required the user’s actual hardware or meeting and their outcome.
+
+## Model evaluation plan
 
 **Milestone 1 approved · 8 December 2026 · application baseline `1449bd3`**
 
