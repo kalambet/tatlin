@@ -1,0 +1,7 @@
+{
+  "mlx-community/parakeet-tdt-0.6b-v3": ["ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15", ["*.safetensors", "*.json", "tokenizer.model"]],
+  "FluidInference/parakeet-tdt-0.6b-v3-coreml": ["7dd20fe6b1797d35f5e3307e8b1732d9a178edfe", ["Encoder.mlmodelc/*", "Decoder.mlmodelc/*", "Preprocessor.mlmodelc/*", "JointDecisionv3.mlmodelc/*", "parakeet_vocab.json"]],
+  "FluidInference/speaker-diarization-coreml": ["7eab74f3463c736418d0eb10296261ae581146c9", ["Segmentation.mlmodelc/*", "FBank.mlmodelc/*", "Embedding.mlmodelc/*", "PldaRho.mlmodelc/*", "plda-parameters.json"]],
+  "lmstudio-community/Qwen3-30B-A3B-Instruct-2507-MLX-8bit": ["e572d18c55cdb752a0760e0a9cfbb083a1cc4f22", ["*.safetensors", "*.json", "merges.txt", "chat_template.jinja"]],
+  "mlx-community/Qwen3.8-27B-8bit": ["1159008f24a3f97d7afd366fcfee9a79f3bd2b94", ["*.safetensors", "*.json", "merges.txt", "chat_template.jinja"]]
+}
