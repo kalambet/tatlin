@@ -128,6 +128,41 @@ struct BatchPipelineTests {
         #expect(md.contains("Anna (inferred)"))
     }
 
+    @Test("vault export retains edits, keeps legacy files, and separates sessions and series")
+    func preservesVaultNotes() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = root.appendingPathComponent("vault", isDirectory: true)
+        let pipeline = BatchPipeline(store: store, asr: StubASREngine(), diarizer: StubDiarizer(),
+                                     llm: StubLLMEngine(), config: .init(vaultDirectory: vault, audioSource: .system))
+        let legacy = vault.appendingPathComponent("Stub Meeting/Stub Meeting.md")
+        try FileManager.default.createDirectory(at: legacy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("legacy".utf8).write(to: legacy)
+        let first = try await pipeline.run(sessionID: id)
+        #expect(try await pipeline.run(sessionID: id, fromStage: .output) == first)
+        try Data("user edit".utf8).write(to: first)
+        let recovery = try await pipeline.run(sessionID: id, fromStage: .output)
+        #expect(recovery != first)
+        #expect(try await pipeline.run(sessionID: id, fromStage: .output) == recovery)
+        var original = try store.load(id: id)
+        for day in 1...2 {
+            original.createdAt.addTimeInterval(86400)
+            original.id = Session.makeID(for: original.createdAt)
+            original.lastExport = nil
+            if day == 2 { original.event?.seriesID = "independent series" }
+            let directory = try store.create(original)
+            for name in [original.micAudioFile, original.systemAudioFile] {
+                try FileManager.default.copyItem(at: store.artifactURL(for: id, named: name),
+                                                 to: directory.appendingPathComponent(name))
+            }
+            let other = try await pipeline.run(sessionID: original.id)
+            #expect(other != first)
+            #expect((other.deletingLastPathComponent() == first.deletingLastPathComponent()) == (day == 1))
+        }
+        #expect(try String(contentsOf: first, encoding: .utf8) == "user edit")
+        #expect(try String(contentsOf: legacy, encoding: .utf8) == "legacy")
+    }
+
     @Test("--from-stage resume reuses on-disk artifacts")
     func resume() async throws {
         let (store, id, root) = try makeSession()

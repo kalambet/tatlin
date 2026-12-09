@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Stage 7 (M2.7, ADR-7): compose the final Obsidian `.md` — YAML front-matter, the
 /// structured notes sections, then the full diarized transcript (`[Speaker]: text` per
@@ -113,6 +114,25 @@ public enum MarkdownComposer {
             return "\(sanitize(title)).md"
         }
         return "\(Session.makeID(for: date)).md"
+    }
+
+    static func seriesFolder(title: String, key: String) -> String {
+        let digest = SHA256.hash(data: Data(key.utf8)).prefix(12)
+        let suffix = digest.map { String(format: "%02x", $0) }.joined()
+        return "\(shortTitle(title)) - \(suffix)"
+    }
+
+    static func exportFilename(for session: Session) -> String {
+        "\(shortTitle(session.event?.title ?? session.title)) - \(sanitize(session.id)).md"
+    }
+
+    private static func shortTitle(_ title: String) -> String {
+        var prefix = ""
+        for character in sanitize(title) {
+            guard prefix.utf8.count + character.utf8.count <= 120 else { break }
+            prefix.append(character)
+        }
+        return prefix.isEmpty ? "Meeting" : prefix
     }
 
     /// Replace path-hostile characters; collapse whitespace; trim. Returns "" if nothing left.
