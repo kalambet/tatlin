@@ -28,6 +28,8 @@
 
 - [x] Fix 3. Injected disk-full errors on each channel stop healthy write ticks, suppress subsequent writes, and surface the original error after finalization.
 
+- [x] Fix 4. A shared Stop task drains the recorder once. Session and stream identity guard restart completion and callbacks. The stale-stream regression, 98 package tests and arm64 Release build passed.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

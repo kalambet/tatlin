@@ -23,7 +23,7 @@ final class AppModel {
 
     /// Capture state — deliberately independent of processing so a new recording can start
     /// the instant the previous one stops (its pipeline runs in the background queue below).
-    enum Capture: Equatable { case idle, starting, recording }
+    enum Capture: Equatable { case idle, starting, recording, stopping }
     private(set) var capture: Capture = .idle
 
     /// A session waiting for (or undergoing) the batch pipeline.
@@ -139,7 +139,7 @@ final class AppModel {
     /// Re-run the pipeline for a captured-but-unprocessed session by queueing it behind any
     /// in-flight processing. Allowed while another session processes; not while recording.
     func resume(_ sessionID: String) {
-        guard !isRecording else { return }
+        guard capture == .idle else { return }
         let title = (try? store.load(id: sessionID).title) ?? sessionID
         enqueueProcessing(sessionID, title: title)
     }
@@ -149,7 +149,7 @@ final class AppModel {
     func toggle() {
         switch capture {
         case .idle:      start()   // allowed even while a previous session is still processing
-        case .starting:  break     // a Start is already in flight — ignore the re-entry
+        case .starting, .stopping: break     // a Start is already in flight — ignore the re-entry
         case .recording: stop()
         }
     }
@@ -175,7 +175,7 @@ final class AppModel {
 
                 let recorder = SCStreamRecorder(onUnrecoverableFailure: { [weak self] error in
                     Task { @MainActor in
-                        guard let self, self.isRecording else { return }
+                        guard let self, self.currentID == id, self.isRecording else { return }
                         self.allowSleep()
                         self.recorder = nil
                         self.currentID = nil
@@ -229,6 +229,8 @@ final class AppModel {
     }
 
     private func stop() {
+        guard capture == .recording else { return }
+        capture = .stopping
         Task {
             allowSleep()  // recording is ending — let the system idle-sleep normally again
             let id = currentID
@@ -254,7 +256,7 @@ final class AppModel {
     func drainForTermination() async {
         while isStarting { try? await Task.sleep(for: .milliseconds(50)) }
         // A normal Stop may already be awaiting ScreenCaptureKit.
-        while capture == .recording && currentID == nil { await Task.yield() }
+        while capture == .stopping { try? await Task.sleep(for: .milliseconds(30)) }
         if let recorder {
             do { try await recorder.stop() } catch { log.error("Quit: \(error.localizedDescription)") }
             self.recorder = nil
