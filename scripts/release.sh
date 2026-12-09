@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 #
-# Tatlin release: archive -> Developer-ID export -> codesign verify -> notarize ->
-# staple -> (optional) DMG (M3.8, ADR-9). Config from scripts/config.yaml; any value
-# can be overridden by env var. Use --dry-run to validate everything without building
-# or contacting Apple.
-#
-#   ./scripts/release.sh --dry-run     # preflight + plan only
-#   ./scripts/release.sh               # full signed + notarized build (prompts first)
-#
+# Build and verify a local Developer ID Application archive and exported .app.
+# ./scripts/release.sh --dry-run   Check configuration and available identity.
+# ./scripts/release.sh             Build the signed app under build/release.
+# NOTARIZE=true MAKE_DMG=true ./scripts/release.sh   Optional distribution build.
 set -euo pipefail
 
 # ---- pretty output --------------------------------------------------------
@@ -47,13 +43,7 @@ SIGN_IDENTITY="${SIGN_IDENTITY:-$(yget identity)}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-$(yget keychain_profile)}"
 BUILD_DIR="${BUILD_DIR:-$(yget build_dir)}"
 MAKE_DMG="${MAKE_DMG:-$(yget make_dmg)}"
-
-ARCHIVE="$BUILD_DIR/$SCHEME.xcarchive"
-EXPORT_DIR="$BUILD_DIR/export"
-APP="$EXPORT_DIR/$SCHEME.app"
-ZIP="$BUILD_DIR/$SCHEME-notarize.zip"
-DMG="$BUILD_DIR/$SCHEME.dmg"
-EXPORT_PLIST="$BUILD_DIR/ExportOptions.plist"
+NOTARIZE="${NOTARIZE:-$(yget notarize)}"
 
 echo "${C_B}Tatlin release${C_0}  (dry-run=$DRY_RUN)"
 echo "  scheme=$SCHEME  config=$CONFIGURATION  bundle=$BUNDLE_ID"
@@ -74,54 +64,71 @@ else
   [[ $DRY_RUN -eq 1 ]] || die "cannot sign for direct distribution without a Developer ID Application cert"
 fi
 
-if xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
-  print_success "notary profile reachable: $NOTARY_PROFILE"
-else
-  print_warn "notary profile '$NOTARY_PROFILE' not set up."
-  print_warn "  Create it: xcrun notarytool store-credentials $NOTARY_PROFILE --team-id $TEAM_ID --apple-id <id> --password <app-specific-pw>"
-  [[ $DRY_RUN -eq 1 ]] || die "cannot notarize without stored credentials"
+if [[ "$NOTARIZE" == true ]]; then
+  xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null ||
+    die "notary profile unavailable: $NOTARY_PROFILE"
+elif [[ "$MAKE_DMG" == true ]]; then
+  die "enable notarize when requesting a distribution DMG"
 fi
+[[ "$DRY_RUN" == 0 ]] || { print_success "Preflight complete"; exit 0; }
 
-if [[ $DRY_RUN -eq 1 ]]; then
-  print_success "Dry run OK — config valid; would archive → export → notarize → staple$([[ "$MAKE_DMG" == true ]] && echo ' → dmg')."
-  exit 0
+# Each run has its own archive and export. Preserve earlier signed artifacts.
+mkdir -p "$BUILD_DIR"
+RUN_DIR=$(mktemp -d "$BUILD_DIR/$SCHEME.XXXXXXXX")
+ARCHIVE="$RUN_DIR/$SCHEME.xcarchive"
+EXPORT_DIR="$RUN_DIR/export"
+APP="$EXPORT_DIR/$SCHEME.app"
+ZIP="$RUN_DIR/$SCHEME-notarize.zip"
+DMG="$RUN_DIR/$SCHEME.dmg"
+SOURCE_SHA=$(git rev-parse HEAD)
+print_step "Archiving $SOURCE_SHA"
+package_args=(-onlyUsePackageVersionsFromResolvedFile -derivedDataPath "$BUILD_DIR/DerivedData")
+if [[ -n "${SOURCE_PACKAGES_DIR:-}" ]]; then
+  package_args+=(-clonedSourcePackagesDirPath "$SOURCE_PACKAGES_DIR")
 fi
-
-# ---- confirm (outward-facing: uploads the build to Apple) -----------------
-read -r -p "$(echo "${C_Y}This builds, signs, and submits the app to Apple for notarization. Continue? [y/N] ${C_0}")" reply
-[[ "$reply" =~ ^[Yy]$ ]] || die "aborted"
-
-rm -rf "$BUILD_DIR"; mkdir -p "$BUILD_DIR"
-
-# ---- archive --------------------------------------------------------------
-print_step "Archiving ($CONFIGURATION)"
 xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration "$CONFIGURATION" \
-  -destination 'generic/platform=macOS' -archivePath "$ARCHIVE" \
-  DEVELOPMENT_TEAM="$TEAM_ID" archive
-
-# ---- export (Developer ID) ------------------------------------------------
-print_step "Exporting Developer-ID app"
-cat > "$EXPORT_PLIST" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>method</key><string>developer-id</string>
-  <key>teamID</key><string>$TEAM_ID</string>
-  <key>signingStyle</key><string>automatic</string>
-</dict></plist>
-PLIST
+  -destination 'platform=macOS,arch=arm64' -archivePath "$ARCHIVE" "${package_args[@]}" \
+  DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
+  ENABLE_HARDENED_RUNTIME=YES archive
+python3 - "$RUN_DIR/export-options.plist" "$TEAM_ID" "$SIGN_IDENTITY" <<'PYOPTIONS'
+import plistlib, sys
+with open(sys.argv[1], 'wb') as file:
+    plistlib.dump(dict(method='developer-id', teamID=sys.argv[2], signingCertificate=sys.argv[3],
+                       signingStyle='manual'), file)
+PYOPTIONS
 xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$EXPORT_DIR" \
-  -exportOptionsPlist "$EXPORT_PLIST"
-[[ -d "$APP" ]] || die "export produced no .app at $APP"
+  -exportOptionsPlist "$RUN_DIR/export-options.plist"
 
-# ---- verify signing -------------------------------------------------------
-print_step "Verifying signature + entitlements"
-codesign --verify --deep --strict --verbose=2 "$APP"
-codesign -dv --verbose=4 "$APP" 2>&1 | grep -q "flags=.*runtime" \
-  && print_success "hardened runtime present" || print_warn "hardened runtime flag not detected"
-print_step "Embedded entitlements (ADR-9a):"
-codesign -d --entitlements :- "$APP" 2>/dev/null \
-  | grep -Eo 'com\.apple\.security[^<]*' | sort -u | sed 's/^/    /' || true
+verify_app() {
+  local bundle="$1"
+  codesign --verify --deep --strict --verbose=2 "$bundle"
+  codesign -dv --verbose=4 "$bundle" 2>"$RUN_DIR/signature.txt"
+  grep -Fxq "TeamIdentifier=$TEAM_ID" "$RUN_DIR/signature.txt" || die "unexpected signing team"
+  grep -Eq '^Authority=Developer ID Application:' "$RUN_DIR/signature.txt" || die "missing Developer ID Application authority"
+  grep -Fxq 'Identifier='"$BUNDLE_ID" "$RUN_DIR/signature.txt" || die "unexpected bundle identifier"
+  grep -Eq 'flags=.*runtime' "$RUN_DIR/signature.txt" || die "missing hardened runtime"
+  grep -q '^Timestamp=' "$RUN_DIR/signature.txt" || die "missing secure timestamp"
+  codesign -d --entitlements - --xml "$bundle" >"$RUN_DIR/entitlements.plist"
+  python3 - "$RUN_DIR/entitlements.plist" <<'PYVERIFY'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as f:
+    entitlements = plistlib.load(f)
+for suffix in ['app-sandbox', 'device.audio-input', 'network.client', 'personal-information.calendars',
+               'files.user-selected.read-write', 'files.bookmarks.app-scope']:
+    if entitlements.get('com.apple.security.' + suffix) is not True:
+        raise SystemExit('Missing production entitlement: ' + suffix)
+if entitlements.get('com.apple.security.get-task-allow'):
+    raise SystemExit('Debugger entitlement present in release build')
+PYVERIFY
+}
+verify_app "$APP"
+VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")
+BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Contents/Info.plist")
+echo "Source $SOURCE_SHA, version $VERSION ($BUILD), team $TEAM_ID" | tee "$RUN_DIR/build-receipt.txt"
+print_success "Verified $APP"
+[[ "$NOTARIZE" == true ]] || exit 0
+read -r -p "Submit this signed app to Apple for notarization? [y/N] " reply
+[[ "$reply" =~ ^[Yy]$ ]] || die "notarization cancelled"
 
 # ---- notarize + staple ----------------------------------------------------
 print_step "Zipping for notarization"

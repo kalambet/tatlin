@@ -12,7 +12,7 @@ signing:
   team_id: 6TAUQFD29R
   # codesign identity for direct distribution. Must be a "Developer ID Application"
   # cert in your login keychain (Xcode > Settings > Accounts > Manage Certificates).
-  identity: Developer ID Application
+  identity: "Developer ID Application: Petr Kalambet (6TAUQFD29R)"
 
 notary:
   # Keychain profile name created once via:
@@ -22,4 +22,5 @@ notary:
 
 output:
   build_dir: build/release
-  make_dmg: true
+  make_dmg: false
+  notarize: false
