@@ -4,6 +4,7 @@
 // Swift 6's Sendable checker without @unchecked Sendable on the broader types.
 
 import AVFoundation
+import Darwin
 import Foundation
 
 /// Resamples audio files and buffers from 48 kHz float32 mono → 16 kHz float32 mono,
@@ -102,9 +103,19 @@ public enum AudioResampler {
     ///   - input: Path to a WAV/CAF audio file (any sample rate, mono recommended).
     ///   - output: Destination path for the 16 kHz WAV.
     public static func resample(input: URL, output: URL) throws {
+        let temporary = output.deletingLastPathComponent().appendingPathComponent(".tatlin-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try convertFile(input: input, output: temporary)
+        try Task.checkCancellation()
+        guard rename(temporary.path, output.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private static func convertFile(input: URL, output: URL) throws {
         let sourceFile = try AVAudioFile(forReading: input)
         let sourceFileFormat = sourceFile.processingFormat
-        let totalFrames = AVAudioFrameCount(sourceFile.length)
+        let totalFrames = sourceFile.length
 
         guard let converter = AVAudioConverter(from: sourceFileFormat, to: targetFormat) else {
             throw ResampleError.converterCreationFailed(from: sourceFileFormat, to: targetFormat)
@@ -127,32 +138,36 @@ public enum AudioResampler {
               let outputBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outChunkCapacity)
         else { throw ResampleError.outputBufferAllocationFailed }
 
-        var framesRead: AVAudioFrameCount = 0
+        var framesRead: AVAudioFramePosition = 0
 
         while framesRead < totalFrames {
+            try Task.checkCancellation()
             let remaining = totalFrames - framesRead
-            let toRead = min(chunkFrames, remaining)
+            let toRead = AVAudioFrameCount(min(Int64(chunkFrames), remaining))
             inputBuf.frameLength = toRead
             try sourceFile.read(into: inputBuf, frameCount: toRead)
-            framesRead += toRead
+            guard inputBuf.frameLength > 0 else { throw ResampleError.conversionFailed }
+            framesRead += Int64(inputBuf.frameLength)
 
             let isFinalChunk = framesRead >= totalFrames
             let providerFlag = FlagBox()
             let chunkBox = OnceBox(inputBuf)
 
-            let status = converter.convert(to: outputBuf, error: nil) { _, outStatus in
-                guard !providerFlag.fired else {
-                    outStatus.pointee = isFinalChunk ? .endOfStream : .noDataNow
-                    return nil
+            while true {
+                var error: NSError?
+                let status = converter.convert(to: outputBuf, error: &error) { _, outStatus in
+                    guard !providerFlag.fired else {
+                        outStatus.pointee = isFinalChunk ? .endOfStream : .noDataNow
+                        return nil
+                    }
+                    providerFlag.fired = true
+                    outStatus.pointee = .haveData
+                    return chunkBox.value
                 }
-                providerFlag.fired = true
-                outStatus.pointee = .haveData
-                return chunkBox.value
-            }
-
-            if status == .error { throw ResampleError.conversionFailed }
-            if outputBuf.frameLength > 0 {
-                try destFile.write(from: outputBuf)
+                if let error { throw error }
+                if status == .error { throw ResampleError.conversionFailed }
+                if outputBuf.frameLength > 0 { try destFile.write(from: outputBuf) }
+                if status != .haveData || outputBuf.frameLength == 0 { break }
             }
         }
     }
