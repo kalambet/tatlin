@@ -547,15 +547,33 @@ public struct BatchPipeline: Sendable {
         }
     }
 
+    private struct ResampleReceipt: Codable {
+        let source: String
+        let output: String
+        let frames: Int64
+    }
+
     /// Produce (or reuse) the 16 kHz mono input for a session WAV. Resamples once into the
     /// session dir as `<name>-16k.wav` so re-runs reuse it.
     private func resampled(_ relativeName: String, in dir: URL, sessionID: String) throws -> URL {
         let source = dir.appendingPathComponent(relativeName)
         let outName = (relativeName as NSString).deletingPathExtension + "-16k.wav"
         let out = dir.appendingPathComponent(outName)
-        if !FileManager.default.fileExists(atPath: out.path) {
-            try AudioResampler.resample(input: source, output: out)
-        }
+        let receiptURL = out.appendingPathExtension("json")
+        let digest = try FileDigest.sha256(at: source)
+        if let receipt = try? readJSON(ResampleReceipt.self, from: receiptURL),
+           receipt.source == digest, let file = try? AVAudioFile(forReading: out),
+           file.length == receipt.frames, file.processingFormat.sampleRate == 16000,
+           file.processingFormat.channelCount == 1,
+           try FileDigest.sha256(at: out) == receipt.output { return out }
+        try AudioResampler.resample(input: source, output: out)
+        let file = try AVAudioFile(forReading: out)
+        let input = try AVAudioFile(forReading: source)
+        let expected = Double(input.length) * 16000 / input.processingFormat.sampleRate
+        guard abs(Double(file.length) - expected) <= 1,
+              try FileDigest.sha256(at: source) == digest else { throw AudioResampler.ResampleError.conversionFailed }
+        let receipt = try ResampleReceipt(source: digest, output: FileDigest.sha256(at: out), frames: file.length)
+        try writeJSON(receipt, to: receiptURL)
         return out
     }
 

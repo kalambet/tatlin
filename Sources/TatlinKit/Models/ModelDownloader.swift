@@ -70,7 +70,7 @@ public actor ModelDownloader {
 
             guard let expected = file.sha256 else { throw ModelVerificationError.unpinned(file.relativePath) }
             if FileManager.default.fileExists(atPath: destination.path),
-               try store.digest(at: destination) == expected {
+               try FileDigest.sha256(at: destination) == expected {
                 onProgress(DownloadProgress(spec: spec, file: file, bytesReceived: file.sizeBytes ?? 0,
                                             bytesExpected: file.sizeBytes))
                 continue
@@ -102,7 +102,7 @@ public actor ModelDownloader {
                 )
             }
 
-            let got = try store.digest(at: tmp)
+            let got = try FileDigest.sha256(at: tmp)
             guard got == expected else {
                 throw DownloadError.checksumMismatch(file: file.relativePath, expected: expected, got: got)
             }

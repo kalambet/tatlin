@@ -92,7 +92,7 @@ public struct ModelStore: Sendable {
         var verified = [String: VerifiedFile]()
         for file in spec.files {
             let before = try stamp(file, in: spec)
-            guard try digest(at: localURL(for: file, in: spec)) == before.expected,
+            guard try FileDigest.sha256(at: localURL(for: file, in: spec)) == before.expected,
                   try stamp(file, in: spec) == before else { throw ModelVerificationError.changed(file.relativePath) }
             verified[file.relativePath] = before
         }
@@ -107,27 +107,6 @@ public struct ModelStore: Sendable {
             guard let current = try? stamp(file, in: spec) else { return false }
             return entries[file.relativePath] == current
         }
-    }
-
-    func digest(at url: URL) throws -> String {
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forReadingFrom: url)
-        } catch {
-            throw DownloadError.filesystemError(underlying: error)
-        }
-        defer { try? handle.close() }
-
-        var hasher = SHA256()
-        do {
-            while let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty {
-                hasher.update(data: chunk)
-            }
-        } catch {
-            throw DownloadError.filesystemError(underlying: error)
-        }
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Presence checks

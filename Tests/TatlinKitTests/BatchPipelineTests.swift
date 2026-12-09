@@ -67,6 +67,20 @@ struct BatchPipelineTests {
 
     // MARK: - Tests
 
+    @Test("resampling replaces a partial legacy cache and invalidates a changed source")
+    func staleResamplingCache() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = store.directory(for: id)
+        let cache = dir.appendingPathComponent("raw-system-16k.wav")
+        try writeWAV(cache, sampleRate: 16_000, duration: 0.1, loudRange: nil)
+        _ = try await pipeline(store).run(sessionID: id)
+        #expect(try AVAudioFile(forReading: cache).length == 128_000)
+        try writeWAV(dir.appendingPathComponent("raw-system.wav"), sampleRate: 48_000, duration: 1, loudRange: nil)
+        _ = try await pipeline(store).run(sessionID: id)
+        #expect(try AVAudioFile(forReading: cache).length == 16_000)
+    }
+
     @Test("end-to-end run produces parseable notes and marks every stage complete")
     func endToEnd() async throws {
         let (store, id, root) = try makeSession()

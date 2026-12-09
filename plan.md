@@ -38,6 +38,8 @@
 
 - [x] Fix 8. Downloaded the pinned diarizer into a disposable installation alongside the verified Parakeet and Qwen files. Two fresh processes with outbound TCP and UDP blocked each produced 20 aligned spans and exported notes through all seven stages. The readiness regression rejects a Voxtral-only install.
 
+- [x] Fix 9. Cancellation preserved the previous output and a retry produced the full frame count. A pipeline replay replaced a legacy partial cache and regenerated it after the raw recording changed. All 105 package tests and the arm64 Release build passed.
+
 For export compatibility, the write decision should behave like `existingDigest == lastExportedDigest` before replacing a previous generated note. An unknown or changed digest preserves the existing file. For restart safety, the recorder rechecks the equivalent of `guard generation == activeGeneration else { ... }` after each suspended stream operation, releasing any obsolete stream.
 
 ### Signed-build acceptance

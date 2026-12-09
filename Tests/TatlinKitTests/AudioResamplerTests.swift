@@ -47,6 +47,26 @@ private func writeWAV(_ buffer: AVAudioPCMBuffer) throws -> URL {
 @Suite("AudioResampler")
 struct AudioResamplerTests {
 
+    @Test("cancelled conversion preserves the published file and can retry")
+    func cancelledFileConversion() async throws {
+        let input = try writeWAV(sineSamples(sampleRate: 48_000, durationSeconds: 2))
+        let output = input.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".wav")
+        defer {
+            try? FileManager.default.removeItem(at: input)
+            try? FileManager.default.removeItem(at: output)
+        }
+        let previous = Data("previous output".utf8)
+        try previous.write(to: output)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try AudioResampler.resample(input: input, output: output)
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try Data(contentsOf: output) == previous)
+        try AudioResampler.resample(input: input, output: output)
+        #expect(try AVAudioFile(forReading: output).length == 32_000)
+    }
+
     @Test("buffer API: output sample rate is 16 kHz")
     func bufferResampleRate() throws {
         let source = sineSamples(sampleRate: 48_000, durationSeconds: 0.5)
