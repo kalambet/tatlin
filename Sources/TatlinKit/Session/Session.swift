@@ -34,6 +34,12 @@ public struct Session: Codable, Sendable {
     }
 
     public var lastExport: ExportReceipt?
+    struct ProcessingCheckpoint: Codable, Equatable, Sendable {
+        let inputs: [String]
+        let artifacts: [String: String]
+    }
+
+    var processingCheckpoints: [String: ProcessingCheckpoint]?
     public var completedStages: Set<PipelineStage>
 
     public init(

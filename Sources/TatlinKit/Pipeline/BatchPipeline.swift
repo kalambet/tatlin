@@ -109,11 +109,50 @@ public struct BatchPipeline: Sendable {
     @discardableResult
     public func run(
         sessionID: String,
-        fromStage: PipelineStage = .transcription,
+        fromStage requestedStage: PipelineStage = .transcription,
         progress: ProgressHandler = { _ in }
     ) async throws -> URL {
-        let session = try store.load(id: sessionID)
         let dir = store.directory(for: sessionID)
+        guard let lease = try CaptureLease(directory: dir) else { throw CaptureError.sessionInUse }
+        defer { withExtendedLifetime(lease) {} }
+        let session = try store.load(id: sessionID)
+
+        let series = loadSeriesContext(for: session)
+        let inputs = try checkpointInputs(session, directory: dir, series: series)
+        let artifacts: [PipelineStage: [String]] = [
+            .transcription: config.audioSource == .merged ? ["transcript-system.json", "transcript-mic.json"] : ["transcript.json"],
+            .diarization: ["diarization.json"], .alignment: ["aligned.json"], .speakerID: [],
+            .summarization: ["notes.md", "summary.json"]
+        ]
+        func checkpoint(_ stage: PipelineStage) throws -> Session.ProcessingCheckpoint {
+            let hashes = try (artifacts[stage] ?? []).map { name in
+                (name, try FileDigest.sha256(at: dir.appendingPathComponent(name)))
+            }
+            return .init(inputs: inputs[stage] ?? [], artifacts: Dictionary(uniqueKeysWithValues: hashes))
+        }
+        let requested = requestedStage == .capture ? PipelineStage.transcription : requestedStage
+        var fromStage = requested
+        for stage in PipelineStage.allCases where stage != .capture && order(stage) < order(requested) {
+            guard session.completedStages.contains(stage),
+                  let previous = session.processingCheckpoints?[stage.rawValue],
+                  let current = try? checkpoint(stage), current == previous else {
+                fromStage = stage
+                break
+            }
+        }
+        var pending = session
+        for stage in PipelineStage.allCases where shouldRun(stage, from: fromStage) {
+            pending.completedStages.remove(stage)
+            pending.processingCheckpoints?.removeValue(forKey: stage.rawValue)
+        }
+        try store.write(pending)
+        func finish(_ stage: PipelineStage) throws {
+            var updated = try store.load(id: sessionID)
+            if updated.processingCheckpoints == nil { updated.processingCheckpoints = [:] }
+            updated.processingCheckpoints?[stage.rawValue] = try checkpoint(stage)
+            updated.completedStages.insert(stage)
+            try store.write(updated)
+        }
 
         // A missing or header-only channel is possible after an interrupted capture.
         // Opening an existing, malformed WAV must still surface its decoder error.
@@ -173,7 +212,7 @@ public struct BatchPipeline: Sendable {
                 systemTranscript = nil
                 micTranscript = nil
             }
-            try store.markCompleted(.transcription, for: sessionID)
+            try finish(.transcription)
         } else {
             switch config.audioSource {
             case .merged:
@@ -212,7 +251,7 @@ public struct BatchPipeline: Sendable {
             }
             try writeJSON(diarization, to: dir.appendingPathComponent("diarization.json"))
             ownerIntervals = ownerVAD(session: session, in: dir, sessionID: sessionID)
-            try store.markCompleted(.diarization, for: sessionID)
+            try finish(.diarization)
         } else {
             diarization = try readJSON(Diarization.self, from: dir.appendingPathComponent("diarization.json"))
             ownerIntervals = ownerVAD(session: session, in: dir, sessionID: sessionID)
@@ -239,7 +278,7 @@ public struct BatchPipeline: Sendable {
                 )
             }
             try writeJSON(aligned, to: dir.appendingPathComponent("aligned.json"))
-            try store.markCompleted(.alignment, for: sessionID)
+            try finish(.alignment)
         } else {
             aligned = try readJSON(AlignedTranscript.self, from: dir.appendingPathComponent("aligned.json"))
         }
@@ -267,13 +306,12 @@ public struct BatchPipeline: Sendable {
         )
         if shouldRun(.speakerID, from: fromStage) {
             progress(Progress(stage: .speakerID, message: "Resolving speaker identities"))
-            try store.markCompleted(.speakerID, for: sessionID)
+            try finish(.speakerID)
         }
 
         // Stage 6 — Summarization (single-pass or map-reduce) → MeetingNotes + LLM proposals.
         // M3.9: prime the model with the series' previous notes + running state, and — on a real
         // run — refresh that running state inside the same loaded-model block.
-        let series = loadSeriesContext(for: session)
         let summarizeStage = shouldRun(.summarization, from: fromStage)
         var notes: MeetingNotes
         var newSeriesState: String?
@@ -282,7 +320,11 @@ public struct BatchPipeline: Sendable {
                 !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.words.isEmpty
             }) { throw MissingWordTiming() }
         }
-        if !aligned.segments.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        if !summarizeStage {
+            let saved = try readJSON(SavedSummary.self, from: dir.appendingPathComponent("summary.json"))
+            notes = saved.notes
+            newSeriesState = saved.seriesState
+        } else if !aligned.segments.contains(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             notes = MeetingNotes(tldr: "No speech was transcribed.")
         } else {
             progress(Progress(stage: .summarization, message: "Summarizing"))
@@ -294,7 +336,7 @@ public struct BatchPipeline: Sendable {
             notes = result.notes
             newSeriesState = result.newState
         }
-        if config.audioSource == .merged {
+        if summarizeStage && config.audioSource == .merged {
             if !hasSystem { notes.tldr += "\nSystem audio was unavailable." }
             else if !hasMic { notes.tldr += "\nMicrophone audio was unavailable." }
             else if !aligned.words.isEmpty {
@@ -304,7 +346,8 @@ public struct BatchPipeline: Sendable {
         }
         if summarizeStage {
             try writeNotesMarkdown(notes, to: dir.appendingPathComponent("notes.md"))
-            try store.markCompleted(.summarization, for: sessionID)
+            try writeJSON(SavedSummary(notes: notes, seriesState: newSeriesState), to: dir.appendingPathComponent("summary.json"))
+            try finish(.summarization)
         }
 
         // Re-resolve speakers now that the LLM has proposed names (layer 3), then re-attribute.
@@ -339,9 +382,44 @@ public struct BatchPipeline: Sendable {
         if let folder = series.folderURL, let newSeriesState {
             try? newSeriesState.write(to: folder.appendingPathComponent("state.md"), atomically: true, encoding: .utf8)
         }
-        try store.markCompleted(.output, for: sessionID)
+        try finish(.output)
         progress(Progress(stage: .output, message: "Wrote \(outURL.lastPathComponent)"))
         return outURL
+    }
+
+    private struct SavedSummary: Codable {
+        let notes: MeetingNotes
+        let seriesState: String?
+    }
+
+    private func checkpointInputs(_ session: Session, directory: URL, series: SeriesContext) throws -> [PipelineStage: [String]] {
+        func digestIfPresent(_ url: URL) throws -> String {
+            guard FileManager.default.fileExists(atPath: url.path) else { return "missing" }
+            return try FileDigest.sha256(at: url)
+        }
+        func engineKey(_ id: String, manifestKey: String) -> String {
+            let revision = ModelManifest.default.first { $0.key == manifestKey }?.files.first?.urlString ?? ""
+            return id + "|" + revision
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let mic = try digestIfPresent(directory.appendingPathComponent(session.micAudioFile))
+        let system = config.audioSource == .mic ? "" : try digestIfPresent(directory.appendingPathComponent(session.systemAudioFile))
+        let source = config.audioSource
+        let language = switch config.outputLanguage {
+        case .matchMeeting: "match"
+        case .pinned(let value): "pinned:" + value
+        }
+        let enrollment = try digestIfPresent(EnrollmentStore(store: store).fileURL)
+        let contextHash = SHA256.hash(data: Data((series.promptBlock ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
+        return [
+            .transcription: [source.rawValue, source == .system ? "" : mic, system, config.languageHint ?? "", engineKey(asr.modelID, manifestKey: ModelManifest.parakeet)],
+            .diarization: [engineKey(diarizer.modelID, manifestKey: ModelManifest.diarizer)],
+            .alignment: [config.ownerLabel, mic],
+            .speakerID: [config.ownerName, String(config.enrollmentThreshold), enrollment, try encoder.encode(session.event).base64EncodedString()],
+            .summarization: [engineKey(llm.modelID, manifestKey: ModelManifest.summarizer), language, String(config.llmParameters.temperature), String(config.llmParameters.topP), String(config.llmParameters.maxTokens), contextHash, session.title, String(series.folderURL != nil)],
+            .output: [config.vaultDirectory?.path ?? "", session.title, String(session.createdAt.timeIntervalSince1970)]
+        ]
     }
 
     // MARK: - Summarization driver
