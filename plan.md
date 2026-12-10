@@ -1,5 +1,24 @@
 # Tatlin implementation plan
 
+## Recover speech across long pauses · 10 December 2026
+
+Approved 10 December 2026. Use one PR based on current GitHub main. The [December repro](research.md#parakeet-on-recordings-with-long-pauses--10-december-2026) recovered speech on both original tracks after splitting at quiet intervals.
+
+1. [x] In the Parakeet adapter, split its existing 16 kHz mono input at quiet gaps of at least two seconds, including long silence at the ends. Start with 50 ms RMS windows, a −60 dBFS gate and 400 ms of context. Keep short pauses within a decode range. Keep unbroken recordings on the existing decode path. If no active range is found in a nonzero file, preserve full-file decoding. Exact digital silence can yield an empty transcript without inference. Limit the change to ASR preprocessing.
+2. [x] Keep the range planner independent of MLX so package tests can exercise it with synthetic samples. Use original sample indices to position each result for the existing microphone and system alignment. Preserve timestamp bounds and ordered results. Check cancellation between decoded ranges.
+
+   ```swift
+   let offset = Double(range.lowerBound) / Double(sampleRate)
+   // Convert both sentence and word times to the original recording timeline.
+   let start = offset + localStart
+   let end = offset + localEnd
+   ```
+
+3. [x] In `Transcript.swift` and `BatchPipeline.swift`, version Parakeet's preprocessing in the transcription checkpoint separately from the model revision. On retry of prior sessions, regenerate transcription and dependent artifacts. Keep the existing rules protecting user-edited exports.
+4. [x] Verify with synthetic tests for leading and trailing silence, two separated utterances, short pauses, a low-level signal and exact silence. Replay both complete December 10 tracks with the updated production adapter, then run the merged pipeline with a disposable copy of the session. Check the original time positions, the microphone and system labels, the blue-notebook decision, the Friday action item and the note checksum. Use the same Parakeet weights and summarizer. Keep recordings and transcripts local.
+5. [x] Run the package suite and arm64 Release build. All 114 tests passed. The full offline replay regenerated both transcripts, preserved their source positions and speaker labels, and exported the expected decision and action item. The checksum matched.
+6. [ ] Push a dedicated PR and merge once hosted checks pass. Archive and export from the merged commit with the Developer ID Application certificate. Verify the timestamp, hardened runtime, entitlements and installed signature. Replace the existing Tatlin bundle using a staged copy and keep the prior signed bundle for rollback. Launch the replacement.
+
 ## Personal release repair series
 
 **Approved 9 December 2026.** Base each fix on current GitHub main after its predecessor lands. Use a separate branch, regression check and PR per row. Keep the approved summarizer and shipping Parakeet backend. Use the existing pilot to evaluate recognition separately. The deliverable is a Developer ID–signed Tatlin.app built from the integrated fixes and installed in /Applications.

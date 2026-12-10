@@ -237,6 +237,21 @@ struct BatchPipelineTests {
         }
     }
 
+    @Test("a new ASR preprocessing revision invalidates existing transcription")
+    func preprocessingRevisionInvalidatesTranscription() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await pipeline(store).run(sessionID: id)
+        let updated = BatchPipeline(store: store, asr: RevisedASR(), diarizer: StubDiarizer(),
+                                    llm: StubLLMEngine(), config: .init(audioSource: .system))
+        let seen = StageRecorder()
+        _ = try await updated.run(sessionID: id, fromStage: .output) { seen.record($0.stage) }
+        #expect(seen.snapshot().contains(.transcription))
+        let retry = StageRecorder()
+        _ = try await updated.run(sessionID: id, fromStage: .output) { retry.record($0.stage) }
+        #expect(retry.snapshot() == [.output])
+    }
+
     @Test("changed settings, corrupt artifacts, and legacy sessions rewind safely")
     func invalidateCheckpoints() async throws {
         let (store, id, root) = try makeSession()
@@ -350,5 +365,17 @@ private actor SeriesProbe: LLMEngine {
         if messages.first?.content.contains("running STATE document") == true { return "snapshot-\(day)" }
         summaryInputs.append(contentsOf: messages.map(\.content))
         return try await StubLLMEngine().complete(messages: messages, parameters: parameters)
+    }
+}
+
+
+private struct RevisedASR: ASREngine {
+    let modelID = StubASREngine().modelID
+    let preprocessingRevision: String? = "revision-for-test"
+
+    func load() async throws {}
+    func unload() async {}
+    func transcribe(audioURL: URL, options: ASROptions) async throws -> Transcript {
+        try await StubASREngine().transcribe(audioURL: audioURL, options: options)
     }
 }
