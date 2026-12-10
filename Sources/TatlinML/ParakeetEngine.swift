@@ -48,6 +48,7 @@ public actor ParakeetEngine: ASREngine {
     // MARK: - ASREngine
 
     public nonisolated let modelID = "parakeet-tdt-0.6b-v3"
+    public nonisolated let preprocessingRevision: String? = "quiet-gaps-v1"
 
     // MARK: - Private state
 
@@ -106,7 +107,8 @@ public actor ParakeetEngine: ASREngine {
         // 1. Load audio samples. `loadAudioArray(from:sampleRate:)` is a free function in
         //    MLXAudioCore returning (sampleRate, MLXArray) of 16 kHz mono float32.
         //    Source: .build/checkouts/mlx-audio-swift/Sources/MLXAudioCore/AudioUtils.swift:58
-        let (_, samples) = try loadAudioArray(from: audioURL, sampleRate: 16000)
+        let (sampleRate, samples) = try loadAudioArray(from: audioURL, sampleRate: 16_000)
+        let ranges = try QuietGapRanges.make(samples: samples.asArray(Float.self), sampleRate: sampleRate)
 
         // 2. Run inference. `maxTokens` (8192) is PER CHUNK, not whole-file: mlx-audio
         //    internally windows long audio into `chunkDuration`-second chunks (default
@@ -122,16 +124,26 @@ public actor ParakeetEngine: ASREngine {
             language: options.languageHint ?? "English"
         )
 
-        // generate() is synchronous; defined on STTGenerationModel, implemented by ParakeetModel.
-        let output: STTOutput = model.generate(audio: samples, generationParameters: params)
-
-        // 3. Map STTOutput → Transcript.
-        return mapToTranscript(output, languageHint: options.languageHint)
+        var transcript = Transcript(language: options.languageHint, segments: [])
+        for range in ranges {
+            try Task.checkCancellation()
+            let audio = range.count == samples.size ? samples : samples[range]
+            let output: STTOutput = model.generate(audio: audio, generationParameters: params)
+            let offset = Double(range.lowerBound) / Double(sampleRate)
+            let duration = Double(range.count) / Double(sampleRate)
+            let decoded = mapToTranscript(output, languageHint: options.languageHint, offset: offset, duration: duration)
+            transcript.language = decoded.language ?? transcript.language
+            transcript.segments.append(contentsOf: decoded.segments)
+        }
+        try Task.checkCancellation()
+        return transcript
     }
 
     // MARK: - Private helpers
 
-    private func mapToTranscript(_ output: STTOutput, languageHint: String?) -> Transcript {
+    private func mapToTranscript(
+        _ output: STTOutput, languageHint: String?, offset: Double, duration: Double
+    ) -> Transcript {
         // STTOutput (mlx-audio-swift 0.1.2):
         //   .text: String              — full concatenated transcript
         //   .segments: [[String: Any]]? — SENTENCE-level dicts with keys "text"/"start"/"end"
@@ -141,7 +153,10 @@ public actor ParakeetEngine: ASREngine {
         let language = output.language ?? languageHint
 
         guard let rawSegments = output.segments, !rawSegments.isEmpty else {
-            let seg = TranscriptSegment(text: output.text, start: 0, end: 0, words: [])
+            guard !output.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return Transcript(language: language, segments: [])
+            }
+            let seg = TranscriptSegment(text: output.text, start: offset, end: offset, words: [])
             return Transcript(language: language, segments: [seg])
         }
 
@@ -152,8 +167,11 @@ public actor ParakeetEngine: ASREngine {
         // ParakeetAlignedResult — a future enhancement; see BRINGUP.md Stage 5.)
         let segments: [TranscriptSegment] = rawSegments.compactMap { dict in
             guard let text = dict["text"] as? String,
-                  let start = dict["start"] as? Double,
-                  let end = dict["end"] as? Double else { return nil }
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let localStart = dict["start"] as? Double, localStart.isFinite,
+                  let localEnd = dict["end"] as? Double, localEnd.isFinite else { return nil }
+            let start = offset + min(max(0, localStart), duration)
+            let end = offset + min(max(0, localStart, localEnd), duration)
             let word = Word(text: text, start: start, end: end, confidence: nil)
             return TranscriptSegment(text: text, start: start, end: end, words: [word])
         }

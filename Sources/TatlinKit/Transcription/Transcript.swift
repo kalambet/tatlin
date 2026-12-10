@@ -66,10 +66,16 @@ public struct ASROptions: Sendable {
 public protocol ASREngine: Sendable {
     /// Short identifier for eval/reporting (e.g. "parakeet-tdt-0.6b-v3").
     var modelID: String { get }
+    /// Changes when the engine changes how it interprets the same audio and weights.
+    var preprocessingRevision: String? { get }
     /// Transcribe a 16 kHz mono audio file to words+timestamps.
     func transcribe(audioURL: URL, options: ASROptions) async throws -> Transcript
     /// Load model weights into memory before transcription. Idempotent.
     func load() async throws
     /// Release model weights and reclaim memory.
     func unload() async
+}
+
+public extension ASREngine {
+    var preprocessingRevision: String? { nil }
 }

@@ -411,7 +411,8 @@ public struct BatchPipeline: Sendable {
         let enrollment = try digestIfPresent(EnrollmentStore(store: store).fileURL)
         let contextHash = SHA256.hash(data: Data((series.promptBlock ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
         return [
-            .transcription: [source.rawValue, source == .system ? "" : mic, system, config.languageHint ?? "", engineKey(asr.modelID, manifestKey: ModelManifest.parakeet)],
+            .transcription: [source.rawValue, source == .system ? "" : mic, system, config.languageHint ?? "", engineKey(asr.modelID, manifestKey: ModelManifest.parakeet)]
+                + [asr.preprocessingRevision].compactMap { $0 },
             .diarization: [engineKey(diarizer.modelID, manifestKey: ModelManifest.diarizer)],
             .alignment: [config.ownerLabel, mic],
             .speakerID: [config.ownerName, String(config.enrollmentThreshold), enrollment, try encoder.encode(session.event).base64EncodedString()],
