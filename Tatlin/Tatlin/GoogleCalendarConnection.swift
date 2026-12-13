@@ -58,11 +58,19 @@ final class GoogleCalendarConnection {
             connect(using: configuredClientURL, errorMessage: "The local Google Calendar client configuration could not be read.")
             return
         }
+        importDesktopClient()
+        if let configuredClientURL, hasConfiguredClient {
+            connect(using: configuredClientURL, errorMessage: "The local Google Calendar client configuration could not be read.")
+        }
+    }
+
+    func importDesktopClient() {
+        guard !busy, !hasConfiguredClient else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.prompt = "Choose OAuth Client"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        connect(using: url, errorMessage: "Choose the Desktop app OAuth client JSON from Google Cloud.")
+        importDesktopClient(from: url)
     }
 
     private var configuredClientURL: URL? {
@@ -76,9 +84,9 @@ final class GoogleCalendarConnection {
         } catch { issue = errorMessage }
     }
 
-    func importDesktopClient(from url: URL) -> Bool {
+    private func importDesktopClient(from url: URL) {
         guard url.isFileURL, url.pathExtension.lowercased() == "json",
-              let configuredClientURL, !busy, !hasConfiguredClient else { return false }
+              let configuredClientURL else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -97,10 +105,8 @@ final class GoogleCalendarConnection {
             try files.moveItem(at: staged, to: configuredClientURL)
             hasConfiguredClient = true
             issue = nil
-            return true
         } catch {
-            issue = "Could not import the local Google Calendar client configuration."
-            return false
+            issue = "Could not import the Google Calendar client. Choose the Desktop app OAuth client JSON from Google Cloud."
         }
     }
 

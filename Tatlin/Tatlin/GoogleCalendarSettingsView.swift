@@ -46,6 +46,10 @@ struct GoogleCalendarSettingsView: View {
                      ? "Sign in with Google in your browser."
                      : "Choose a Desktop app OAuth client JSON from your Google Cloud project.")
                     .foregroundStyle(.secondary)
+                if !connection.hasConfiguredClient {
+                    Button("Import OAuth Client…") { connection.importDesktopClient() }
+                        .disabled(connection.busy)
+                }
             }
             if connection.busy {
                 HStack {

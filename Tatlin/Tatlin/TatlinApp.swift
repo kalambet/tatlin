@@ -64,10 +64,6 @@ private final class TerminationDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var terminating = false
 
-    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        model.googleCalendar.importDesktopClient(from: URL(fileURLWithPath: filename))
-    }
-
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model.capture != .idle else { return .terminateNow }
         if !terminating {
