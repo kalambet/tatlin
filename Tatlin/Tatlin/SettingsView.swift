@@ -51,11 +51,14 @@ struct SettingsView: View {
         .frame(minWidth: 480, idealWidth: 560, minHeight: 360, idealHeight: 420)
         .scenePadding()
         .onAppear {
-            // LSUIElement=YES apps don't auto-activate when the Settings scene opens, so the
-            // window lands behind whatever was foreground (see WindowFocus).
+            // Make Settings reachable from Command-Tab while its window is open.
+            NSApp.setActivationPolicy(.regular)
             WindowFocus.bringToFront()
             // User may have toggled login item state in System Settings since last view.
             loginItem.refresh()
+        }
+        .onDisappear {
+            NSApp.setActivationPolicy(.accessory)
         }
     }
 
