@@ -1,114 +1,107 @@
-import AppKit
 import SwiftUI
 import TatlinKit
 
-/// Shown on Start (M3.1b / ADR-13) when `CalendarService.currentCandidates(at:)` returns
-/// `.multiple`. Capture has already begun by the time this window appears — picking just
-/// attaches the chosen event metadata to the in-flight session.
 struct EventPickerView: View {
     let model: AppModel
-    @Environment(\.dismissWindow) private var dismissWindow
 
-    @State private var customTitle: String = ""
-    @State private var customSelected = false
-    @FocusState private var customNameFocused: Bool
+    var body: some View {
+        if let prompt = model.namingPrompt {
+            NamingForm(model: model, prompt: prompt)
+                .id(prompt.id)
+        }
+    }
+}
+
+private struct NamingForm: View {
+    let model: AppModel
+    let prompt: AppModel.NamingPrompt
+    @Environment(\.dismissWindow) private var dismissWindow
+    @FocusState private var nameFocused: Bool
+    @State private var title = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Which meeting is this?")
-                .font(.headline)
-            Text("Recording has already started. Pick an event to tag this session, or use a custom name.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Divider()
-
-            List {
-                ForEach(model.pendingPickerCandidates, id: \.eventIdentifier) { candidate in
-                    Button {
-                        model.selectPickedEvent(candidate)
-                        dismissWindow(id: "event-picker")
-                    } label: {
-                        candidateRow(candidate)
+            switch prompt.name.state {
+            case .chooseEvent(let events, let unavailable):
+                Text("Choose a Meeting").font(.headline)
+                recordingDate
+                unavailableMessage(unavailable)
+                List(Array(events.enumerated()), id: \.offset) { _, event in
+                    Button { submit(event.title, event: event) } label: {
+                        VStack(alignment: .leading) {
+                            Text(event.title)
+                            Text(details(for: event)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
-                customRow
-            }
-            .listStyle(.bordered(alternatesRowBackgrounds: true))
-            .frame(minHeight: 220)
+                .listStyle(.bordered)
+                .frame(minHeight: 160, idealHeight: 200)
+                nameField
+                HStack {
+                    Button("Use Default Name") { submit("") }
+                    Spacer()
+                    Button("Use Custom Name") { submit(title) }
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .keyboardShortcut(.defaultAction)
+                }
 
-            HStack {
-                Button("Use default name") {
-                    model.dismissPicker()
-                    dismissWindow(id: "event-picker")
+            case .optionalName(let unavailable):
+                Text("Name Recording").font(.headline)
+                recordingDate
+                unavailableMessage(unavailable)
+                nameField
+                HStack {
+                    Text("Leave blank to use the recording time.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Done") { submit(title) }.keyboardShortcut(.defaultAction)
                 }
-                .keyboardShortcut(.cancelAction)
-                Spacer()
-                if customSelected {
-                    Button("Use this name") {
-                        let trimmed = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        model.selectCustomTitle(trimmed)
-                        dismissWindow(id: "event-picker")
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(customTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+
+            case .lookingUp, .decided:
+                EmptyView()
             }
         }
         .padding(20)
-        .frame(minWidth: 400, idealWidth: 460)
+        .frame(minWidth: 420, idealWidth: 480)
         .onAppear {
-            WindowFocus.bringToFront()  // LSUIElement app: force the picker window forward.
+            WindowFocus.bringToFront(titled: "Name Recording")
+            if case .optionalName = prompt.name.state { nameFocused = true }
+        }
+        .onDisappear { model.closeNamingWindow(prompt.id) }
+    }
+
+    private var recordingDate: some View {
+        Text(prompt.date.formatted(date: .abbreviated, time: .shortened))
+            .foregroundStyle(.secondary)
+    }
+
+    private var nameField: some View {
+        TextField("Recording name", text: $title)
+            .textFieldStyle(.roundedBorder)
+            .focused($nameFocused)
+    }
+
+    @ViewBuilder private func unavailableMessage(_ sources: [String]) -> some View {
+        if !sources.isEmpty {
+            Label("Calendar unavailable: \(sources.joined(separator: ", "))", systemImage: "exclamationmark.triangle")
+                .font(.callout)
         }
     }
 
-    @ViewBuilder private func candidateRow(_ c: EventSnapshot) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "calendar")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(c.title).font(.body).fixedSize(horizontal: false, vertical: true)
-                let details = [
-                    Self.timeRange(c.startDate, c.endDate),
-                    c.attendees.isEmpty ? nil : "\(c.attendees.count) attendee\(c.attendees.count == 1 ? "" : "s")",
-                    c.calendarTitle
-                ].compactMap { $0 }.filter { !$0.isEmpty }
-                Text(details.joined(separator: " · "))
-                    .fixedSize(horizontal: false, vertical: true)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
+    private func submit(_ title: String, event: EventSnapshot? = nil) {
+        model.submitName(for: prompt, title: title, event: event)
+        if model.namingPrompt?.id != prompt.id { dismissWindow(id: "event-picker") }
     }
 
-    @ViewBuilder private var customRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Use a Custom Name", isOn: $customSelected)
-                .onChange(of: customSelected) { _, selected in
-                    customNameFocused = selected
-                }
-
-            if customSelected {
-                TextField("Meeting name", text: $customTitle)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($customNameFocused)
-            }
+    private func details(for event: EventSnapshot) -> String {
+        var items = [event.providerName, event.calendarTitle].compactMap { $0 }
+        if let start = event.startDate, let end = event.endDate {
+            items.append("\(start.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))")
         }
-        .padding(.vertical, 2)
-    }
-
-    private static func timeRange(_ start: Date?, _ end: Date?) -> String? {
-        guard let start, let end else { return nil }
-        let f = DateFormatter()
-        f.dateStyle = .none
-        f.timeStyle = .short
-        return "\(f.string(from: start)) – \(f.string(from: end))"
+        if !event.attendees.isEmpty { items.append("\(event.attendees.count) invited") }
+        return items.joined(separator: " · ")
     }
 }

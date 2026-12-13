@@ -40,6 +40,12 @@ public struct Session: Codable, Sendable {
     }
     var publishedMeeting: PublishedMeeting?
     public var lastExport: ExportReceipt?
+    struct ExportRename: Codable, Sendable {
+        let title: String
+        let receipt: ExportReceipt
+    }
+    var pendingExportRename: ExportRename?
+    var titleIndependentSeriesKey: String?
     struct ProcessingCheckpoint: Codable, Equatable, Sendable {
         let inputs: [String]
         let artifacts: [String: String]
@@ -91,6 +97,7 @@ public extension Session {
     /// calendar recurring-event identity when present, else the normalized title. Prefixed so
     /// an id and a title can never collide.
     var seriesKey: String {
+        if let titleIndependentSeriesKey { return titleIndependentSeriesKey }
         if let id = event?.seriesID { return "id:\(id)" }
         return "title:\(Self.normalizedTitle(title))"
     }

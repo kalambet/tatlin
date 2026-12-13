@@ -126,6 +126,18 @@ public enum MarkdownComposer {
         "\(shortTitle(session.event?.title ?? session.title)) - \(sanitize(session.id)).md"
     }
 
+    static func retitle(_ data: Data, from oldTitle: String, to title: String) throws -> Data {
+        guard let markdown = String(data: data, encoding: .utf8),
+              markdown.hasPrefix("---\ntitle: \(yamlScalar(oldTitle))\n"),
+              let end = markdown.range(of: "\n---\n\n# \(oldTitle)\n\n") else {
+            throw RecordingNameError.protectedExport
+        }
+        let metadataStart = markdown.index(markdown.startIndex, offsetBy: "---\ntitle: \(yamlScalar(oldTitle))".count)
+        let output = "---\ntitle: \(yamlScalar(title))" + markdown[metadataStart..<end.lowerBound]
+            + "\n---\n\n# \(title)\n\n" + markdown[end.upperBound...]
+        return Data(output.utf8)
+    }
+
     private static func shortTitle(_ title: String) -> String {
         var prefix = ""
         for character in sanitize(title) {

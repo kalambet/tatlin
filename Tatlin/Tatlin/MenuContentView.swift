@@ -53,6 +53,21 @@ struct MenuContentView: View {
             }
         }
 
+        if !model.pendingNames.isEmpty {
+            Menu("Name Recordings") {
+                ForEach(model.pendingNames) { prompt in
+                    Button(prompt.date.formatted(date: .abbreviated, time: .shortened)) {
+                        model.presentName(for: prompt.sessionID)
+                    }
+                }
+            }
+        }
+
+        if let notice = model.namingNotice {
+            Text(notice)
+            Button("Retry Title Updates") { model.retryPendingRenames() }
+        }
+
         if model.lastSessionID != nil {
             Button {
                 model.presentSpeakerNaming()

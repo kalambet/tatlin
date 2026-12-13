@@ -116,7 +116,7 @@ public struct BatchPipeline: Sendable {
         let dir = store.directory(for: sessionID)
         guard let lease = try CaptureLease(directory: dir) else { throw CaptureError.sessionInUse }
         defer { withExtendedLifetime(lease) {} }
-        let session = try store.load(id: sessionID)
+        let session = try store.applyRecordingName(to: store.load(id: sessionID))
 
         let series = try loadSeriesContext(for: session)
         let inputs = try checkpointInputs(session, directory: dir, series: series)
