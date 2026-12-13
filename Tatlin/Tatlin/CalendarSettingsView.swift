@@ -3,7 +3,6 @@ import SwiftUI
 import TatlinKit
 
 struct CalendarSettingsView: View {
-    let google: GoogleCalendarConnection
     @AppStorage("useLocalCalendar") private var useLocal = false
     @AppStorage("selectedLocalCalendars") private var selectionData = Data()
     @AppStorage("calendarSkipList") private var skipList = ""
@@ -28,7 +27,6 @@ struct CalendarSettingsView: View {
     var body: some View {
         Form {
             localSection
-            GoogleCalendarSettingsView(connection: google)
             Section("Calendar Skip List") {
                 TextField("Ignored event titles", text: $skipList,
                           prompt: Text(defaultSkipList.joined(separator: "\n")), axis: .vertical)
