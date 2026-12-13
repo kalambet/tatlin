@@ -113,7 +113,7 @@ verify_app() {
 import plistlib, sys
 with open(sys.argv[1], 'rb') as f:
     entitlements = plistlib.load(f)
-for suffix in ['app-sandbox', 'device.audio-input', 'network.client', 'network.server', 'personal-information.calendars',
+for suffix in ['app-sandbox', 'device.audio-input', 'network.client', 'personal-information.calendars',
                'files.user-selected.read-write', 'files.bookmarks.app-scope']:
     if entitlements.get('com.apple.security.' + suffix) is not True:
         raise SystemExit('Missing production entitlement: ' + suffix)

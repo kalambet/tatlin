@@ -65,7 +65,6 @@ final class AppModel {
     private(set) var namingToken: UUID?
     private(set) var pendingNames: [NamingPrompt] = []
     private(set) var namingNotice: String?
-    let googleCalendar = GoogleCalendarConnection()
 
     var isRecording: Bool { capture == .recording }
     /// True while a Start is in flight (engine spinning up). Blocks a re-entrant Start and
@@ -202,40 +201,22 @@ final class AppModel {
         }
     }
 
-    private func lookupName(for session: Session, settings: AppSettings, googleAccount account: String?,
-                            googleIDs: Set<String>, token: UUID) async {
+    private func lookupName(for session: Session, settings: AppSettings, token: UUID) async {
+        guard !settings.localCalendarIDs.isEmpty else {
+            applyLookup(CalendarLookupResult(), to: session, token: token)
+            return
+        }
         let service = CalendarService(skipList: settings.calendarSkipList)
-        var partial = CalendarLookupResult()
-        var remaining = Set<String>()
-        if !settings.localCalendarIDs.isEmpty { remaining.insert(CalendarService.localSourceName) }
-        if !googleIDs.isEmpty { remaining.insert(GoogleCalendar.sourceName) }
         let deadline = Task { @MainActor in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            partial.unavailableSources += remaining.sorted()
-            applyLookup(partial, to: session, token: token)
+            applyLookup(CalendarLookupResult(unavailableSources: [CalendarService.localSourceName]),
+                        to: session, token: token)
         }
         defer { deadline.cancel() }
-        await withTaskGroup(of: (String, CalendarLookupResult).self) { group in
-            if !settings.localCalendarIDs.isEmpty {
-                group.addTask {
-                    (CalendarService.localSourceName,
-                     service.selectedCandidates(at: session.createdAt, calendarIDs: settings.localCalendarIDs))
-                }
-            }
-            if let account, !googleIDs.isEmpty {
-                let google = googleCalendar
-                group.addTask {
-                    (GoogleCalendar.sourceName, await google.lookup(at: session.createdAt, account: account,
-                                                                    calendarIDs: googleIDs, skipList: settings.calendarSkipList))
-                }
-            }
-            for await (source, result) in group {
-                remaining.remove(source)
-                partial.events += result.events
-                partial.unavailableSources += result.unavailableSources
-            }
-        }
-        applyLookup(partial, to: session, token: token)
+        let result = await Task.detached {
+            service.selectedCandidates(at: session.createdAt, calendarIDs: settings.localCalendarIDs)
+        }.value
+        applyLookup(result, to: session, token: token)
     }
 
     private func applyLookup(_ result: CalendarLookupResult, to session: Session, token: UUID) {
@@ -300,8 +281,6 @@ final class AppModel {
                 }
                 let now = Date()
                 let settings = AppSettings.current()
-                let googleAccount = googleCalendar.accountID
-                let googleIDs = GoogleCalendarSettingsView.selectedIDs(for: googleAccount)
 
                 // Start capturing IMMEDIATELY with a default title — resolving the calendar
                 // event shouldn't cost us the opening seconds of the meeting. Event metadata is
@@ -331,8 +310,7 @@ final class AppModel {
                 let request = RecordingName(state: .lookingUp)
                 do {
                     try store.saveRecordingName(request, for: id)
-                    await lookupName(for: session, settings: settings, googleAccount: googleAccount,
-                                     googleIDs: googleIDs, token: request.token)
+                    await lookupName(for: session, settings: settings, token: request.token)
                 } catch {
                     namingNotice = error.localizedDescription
                 }
