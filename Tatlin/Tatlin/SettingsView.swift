@@ -10,9 +10,15 @@ Focus
 Busy
 """
 
+enum SettingsPane: String {
+    case general, models, storage, about
+}
+
 /// Settings window (M3.6): vault path, audio source, output language, owner name, models.
 /// Persisted to `UserDefaults` via `@AppStorage`; read back by `AppSettings.current()`.
 struct SettingsView: View {
+    let model: AppModel
+    @AppStorage("settingsPane") private var pane: SettingsPane = .general
     @AppStorage("vaultPath") private var vaultPath = ""
     @AppStorage("audioSource") private var audioSource = "merged"
     @AppStorage("outputLanguage") private var outputLanguage = "match"
@@ -24,20 +30,25 @@ struct SettingsView: View {
     @Environment(ModelCatalog.self) private var catalog
     @Environment(\.openWindow) private var openWindow
     @State private var bookmarkError: String?
+    @State private var pendingRemoval: ModelCatalog.Row?
     @State private var loginItem = LoginItem()
 
     var body: some View {
-        TabView {
+        TabView(selection: $pane) {
             generalTab
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(SettingsPane.general)
             modelsTab
                 .tabItem { Label("Models", systemImage: "shippingbox") }
+                .tag(SettingsPane.models)
             RecordingStorageView()
                 .tabItem { Label("Storage", systemImage: "internaldrive") }
+                .tag(SettingsPane.storage)
             AboutView()
                 .tabItem { Label("About", systemImage: "info.circle") }
+                .tag(SettingsPane.about)
         }
-        .frame(width: 560, height: 420)
+        .frame(minWidth: 480, idealWidth: 560, minHeight: 360, idealHeight: 420)
         .scenePadding()
         .onAppear {
             // LSUIElement=YES apps don't auto-activate when the Settings scene opens, so the
@@ -53,20 +64,17 @@ struct SettingsView: View {
     private var generalTab: some View {
         Form {
             Section("Output") {
-                LabeledContent("Vault folder") {
-                    HStack {
-                        Text(vaultPath.isEmpty ? "Session folder (default)" : vaultPath)
-                            .foregroundStyle(vaultPath.isEmpty ? .secondary : .primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        Button("Choose…", action: chooseVault)
-                        if !vaultPath.isEmpty {
-                            Button("Reset") {
-                                VaultBookmark.clear()
-                                vaultPath = ""
-                            }
+                ViewThatFits(in: .horizontal) {
+                    LabeledContent("Vault folder") {
+                        HStack {
+                            vaultLocation
+                            vaultActions
                         }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Vault folder")
+                        vaultLocation
+                        vaultActions
                     }
                 }
                 if let bookmarkError { Text(bookmarkError).foregroundStyle(.red) }
@@ -143,23 +151,72 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - Models
+    private var vaultLocation: some View {
+        let path = vaultPath.isEmpty ? "Session folder (default)" : vaultPath
+        return Text(path)
+            .foregroundStyle(vaultPath.isEmpty ? .secondary : .primary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(path)
+            .accessibilityLabel("Vault folder")
+            .accessibilityValue(path)
+    }
+
+    private var vaultActions: some View {
+        HStack {
+            Button("Choose…", action: chooseVault)
+                .accessibilityLabel("Choose Vault Folder")
+            if !vaultPath.isEmpty {
+                Button("Use Session Folder") {
+                    VaultBookmark.clear()
+                    bookmarkError = nil
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
 
     private var modelsTab: some View {
         Form {
             Section {
-                ForEach(catalog.rows) { row in
-                    ModelRow(row: row, catalog: catalog)
+                Label(catalog.isReady ? "Required models are installed" : "Install required models to record",
+                      systemImage: catalog.isReady ? "checkmark.circle" : "arrow.down.circle")
+                ForEach(catalog.rows.filter(\.isRequired)) { row in
+                    modelRow(row)
                 }
             } header: {
-                Text("On-device models")
-            } footer: {
-                Text("Stored in this app's sandbox container. The CLI (`tatlin`) keeps its own copy under ~/Library/Application Support/dev.kalambet.tatlin/.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text("Required for Recording")
+            }
+            Section("Optional Models") {
+                ForEach(catalog.rows.filter { !$0.isRequired }) { row in
+                    modelRow(row)
+                }
             }
         }
         .formStyle(.grouped)
+        .alert("Remove Model?", isPresented: Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+        ), presenting: pendingRemoval) { row in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove Model", role: .destructive) {
+                guard model.canRemoveModels else { return }
+                catalog.delete(row.id)
+            }
+            .disabled(!model.canRemoveModels)
+        } message: { row in
+            if row.isRequired {
+                Text("Removing \(row.spec.displayName) frees \(row.formattedSize). Recording and note processing require this model to be downloaded again.")
+            } else {
+                Text("Removing \(row.spec.displayName) frees \(row.formattedSize). You can download it again from Models.")
+            }
+        }
+    }
+
+    private func modelRow(_ row: ModelCatalog.Row) -> some View {
+        ModelRow(row: row, canRemove: model.canRemoveModels,
+                 download: { catalog.download(row.id) },
+                 requestRemoval: { pendingRemoval = row })
     }
 
     @ViewBuilder private var loginItemFooter: some View {
@@ -211,98 +268,57 @@ struct SettingsView: View {
 
 private struct ModelRow: View {
     let row: ModelCatalog.Row
-    let catalog: ModelCatalog
+    let canRemove: Bool
+    let download: () -> Void
+    let requestRemoval: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(row.spec.displayName)
-                    .font(.body)
-                    .lineLimit(2)
-                Spacer()
+                Spacer(minLength: 12)
                 action
             }
-            HStack(spacing: 8) {
-                Text(row.spec.kind.rawValue.uppercased())
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                Text(row.spec.license)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if row.totalBytes > 0 {
-                    Text(formatBytes(row.totalBytes))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            Text("\(row.formattedSize) · \(row.spec.license)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            switch row.state {
+            case .installed:
+                Label("Installed", systemImage: "checkmark.circle")
+            case .available:
+                Label("Not downloaded", systemImage: "arrow.down.circle")
+            case .downloading:
+                if let fraction = row.downloadFraction {
+                    ProgressView(value: fraction) {
+                        Text("Downloading")
+                    } currentValueLabel: {
+                        Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                    }
+                    .accessibilityLabel("Downloading \(row.spec.displayName)")
+                } else {
+                    ProgressView("Downloading \(row.spec.displayName)")
                 }
-                Spacer()
-                statusLabel
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 4)
     }
 
-    /// Fraction downloaded, or nil until the total size is known — so callers can fall back
-    /// to an indeterminate spinner instead of showing a misleading 0%.
-    private var downloadFraction: Double? {
-        guard row.totalBytes > 0 else { return nil }
-        return min(1.0, Double(row.bytesReceived) / Double(row.totalBytes))
-    }
-
     @ViewBuilder private var action: some View {
         switch row.state {
-        case .available:
-            Button("Download") { catalog.download(row.id) }
-                .buttonStyle(.bordered)
+        case .available, .failed:
+            Button(row.state == .available ? "Download" : "Retry", action: download)
+                .accessibilityLabel(row.state == .available ? "Download \(row.spec.displayName)" : "Retry \(row.spec.displayName)")
         case .installed:
-            Button("Delete", role: .destructive) { catalog.delete(row.id) }
-                .buttonStyle(.bordered)
+            Button("Remove…", action: requestRemoval)
+                .disabled(!canRemove)
+                .help(canRemove ? "Remove this model" : "Available when recording and processing have finished")
+                .accessibilityLabel("Remove \(row.spec.displayName)")
         case .downloading:
-            if let downloadFraction {
-                ProgressView(value: downloadFraction)
-                    .frame(width: 90)
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-            }
-        case .failed:
-            Button("Retry") { catalog.download(row.id) }
-                .buttonStyle(.bordered)
+            EmptyView()
         }
-    }
-
-    @ViewBuilder private var statusLabel: some View {
-        switch row.state {
-        case .installed:
-            Label("Installed", systemImage: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(.green)
-        case .available:
-            Label("Not downloaded", systemImage: "arrow.down.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .downloading:
-            if let downloadFraction {
-                Text(Int(downloadFraction * 100).description + "%")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Downloading…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(.orange)
-                .lineLimit(1)
-                .help(message)
-        }
-    }
-
-    private func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useGB, .useMB]
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
     }
 }

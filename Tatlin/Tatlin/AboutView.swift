@@ -105,6 +105,7 @@ private struct LicenseRow: View {
                 Link(destination: url) {
                     Image(systemName: "arrow.up.forward.square")
                 }
+                .accessibilityLabel("Open license information for \(title)")
                 .help(url.absoluteString)
             }
         }

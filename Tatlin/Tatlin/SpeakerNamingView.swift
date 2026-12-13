@@ -56,6 +56,7 @@ struct SpeakerNamingView: View {
 
             HStack {
                 Button("Close") { dismissWindow(id: "speaker-naming") }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Save names") { save() }
                     .keyboardShortcut(.defaultAction)
@@ -63,7 +64,7 @@ struct SpeakerNamingView: View {
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(minWidth: 420, idealWidth: 500)
         .onAppear {
             WindowFocus.bringToFront()
             load()
@@ -77,7 +78,7 @@ struct SpeakerNamingView: View {
     @ViewBuilder private func speakerRow(_ c: AppModel.SpeakerNamingCandidate) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(c.label).font(.body.monospaced())
+                Text(c.label).font(.body).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 TextField("Real name", text: Binding(
                     get: { names[c.id] ?? "" },
@@ -91,7 +92,7 @@ struct SpeakerNamingView: View {
                 Text("“\(c.sampleText)”")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 4)

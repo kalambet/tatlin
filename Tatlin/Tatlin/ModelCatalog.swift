@@ -27,6 +27,13 @@ final class ModelCatalog {
         var totalBytes: Int64 { spec.files.compactMap(\.sizeBytes).reduce(0, +) }
         var bytesReceived: Int64 { completedBytes + currentFileBytes }
 
+        var isRequired: Bool { ModelManifest.requiredKeys.contains(id) }
+        var formattedSize: String { ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file) }
+        var downloadFraction: Double? {
+            guard totalBytes > 0 else { return nil }
+            return min(1, max(0, Double(bytesReceived) / Double(totalBytes)))
+        }
+
         enum State: Equatable {
             case installed
             case available
@@ -103,6 +110,7 @@ final class ModelCatalog {
 
     private func update(key: String, file: String, received: Int64) {
         guard let index = rows.firstIndex(where: { $0.id == key }) else { return }
+        guard rows[index].state == .downloading else { return }
         if rows[index].currentFile != file {
             // The previous file is done; its last-known byte count rolls into completedBytes.
             rows[index].completedBytes += rows[index].currentFileBytes

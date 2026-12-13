@@ -1,5 +1,37 @@
 # Tatlin implementation plan
 
+## Native macOS interface update · 13 December 2026
+
+**Implementation plan approved.** Apply the [UI audit](research.md#tatlins-interface-on-macos-27--13-december-2026) in one focused PR. Target macOS 26.5 and use the native menu, Settings scene, grouped forms, and existing Tatlin icon. Test the refreshed appearance with Xcode 27 on macOS 27. The update covers presentation and the safety of UI actions. Device-independent capture and echo cleanup remain separate work.
+
+### Implementation checklist
+
+- [x] **Menu bar** — `Tatlin/Tatlin/MenuContentView.swift` and `Tatlin/Tatlin/TatlinApp.swift`. Keep the recording toggle, checkmark, and existing shortcuts. Give the menu-bar item a stable **Tatlin** accessible name with a state value. Use explicit status text for starting, recording, stopping, and notes ready. Show processing separately when a recording is active. Put the recording action first among enabled commands and let macOS choose which menu-item icons to display. Use the existing capture and queue state. Verify that Stop remains available after readiness changes and that a person can start a new recording while an earlier one processes.
+- [x] **Settings navigation** — `Tatlin/Tatlin/SettingsView.swift`, `Tatlin/Tatlin/MenuContentView.swift`, and `Tatlin/Tatlin/OnboardingView.swift`. Define a typed selection for General, Models, Storage, and About, backed by one app preference. Ordinary Settings opens use the last pane. **Open Models…** selects Models, and **Open Vault Settings…** selects General, including when the window is already open. Use the existing Settings scene and the native open action. Give vault controls enough room for larger text and provide the full path as help and accessibility text when it truncates.
+
+  ```swift
+  @AppStorage("settingsPane") private var settingsPane: SettingsPane = .general
+  @Environment(\.openSettings) private var openSettings
+
+  Button("Open Models…") {
+      settingsPane = .models
+      openSettings()
+  }
+  ```
+
+- [x] **Model readiness and removal** — `Tatlin/Tatlin/SettingsView.swift` and `Tatlin/Tatlin/ModelCatalog.swift`. Group rows by the existing required keys. Reuse catalog status and byte counts for labeled progress and give retryable errors room to wrap. Confirm **Remove Model…** in a native alert. Name the selected model and explain when removal blocks recording and requires another download. Keep Cancel as the safe choice. Disable removal during capture or queued and active processing, and recheck when the user confirms. Keep the existing download and deletion methods as the filesystem entry points.
+- [x] **Recording storage** — `Tatlin/Tatlin/RecordingStorageView.swift` and `Sources/TatlinKit/Session/RecordingStorage.swift`. Expose the stored session date in the row and display it with localized formatting. Use a labeled low-space warning, a native empty state, and accessible names that identify the recording for Finder and removal actions. Keep the existing destructive confirmation and file eligibility checks. An I/O error should display as an error even if the list has no rows.
+- [x] **First-run guide and supporting windows** — `Tatlin/Tatlin/OnboardingView.swift`, `Tatlin/Tatlin/EventPickerView.swift`, `Tatlin/Tatlin/SpeakerNamingView.swift`, and `Tatlin/Tatlin/AboutView.swift`. Derive the completion message from the catalog and the required permission states. If setup is incomplete, point to the missing permission or model and keep the guide dismissible and available in Settings. Calendar access remains optional. Check focus and wrapping in the meeting and speaker windows and fix issues found in those checks. Give each About link a name that identifies its destination.
+
+### Verification checklist
+
+- [ ] Run the existing package tests and arm64 Release build in hosted CI with Xcode 26.5. Build locally with Xcode 27.2 and smoke-test the updated native controls. Make a separate macOS 26.5 runtime check when that environment is available. Report build coverage and live coverage separately.
+- [ ] Inspect light and dark appearances, Increase Contrast, Reduce Transparency, and larger system text. Verify Full Keyboard Access and VoiceOver for recording, opening each targeted Settings pane, setup, and row actions. Check long meeting names and vault paths, empty Storage, and missing, downloading, failed, and installed model states.
+- [ ] Verify menu behavior while capture and processing overlap. Use disposable inputs and storage to exercise removal, cancellation with Escape, and the active-processing guard. Verify that the normal note export and Finder actions still reach the existing destination.
+- [ ] Open a dedicated PR with before-and-after views and verification evidence. Record any runtime or accessibility checks that could not be exercised.
+
+**Local verification, 13 December 2026.** The 114 package tests and the arm64 Release build passed with Xcode 27.2. On macOS 27.2.1, sandboxed copies with separate bundle identifiers showed the before and after setup completion screens and Models panes. The updated build reported incomplete setup, opened Models from setup while General was already open, reopened the last Settings pane via Command-Comma, displayed the empty Storage state, and exposed named About links in the accessibility tree. A blocked download showed labeled progress followed by Retry. The hosted check, macOS 26.5 runtime, alternate accessibility and appearance settings, installed-model removal, live capture overlap and real export still need verification.
+
 ## Recover speech across long pauses · 10 December 2026
 
 Approved 10 December 2026. Use one PR based on current GitHub main. The [December repro](research.md#parakeet-on-recordings-with-long-pauses--10-december-2026) recovered speech on both original tracks after splitting at quiet intervals.

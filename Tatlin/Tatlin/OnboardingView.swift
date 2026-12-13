@@ -9,6 +9,9 @@ import TatlinKit
 /// timestamped session names.
 struct OnboardingView: View {
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.appearsActive) private var appearsActive
+    @AppStorage("settingsPane") private var settingsPane: SettingsPane = .general
     @Environment(ModelCatalog.self) private var catalog
     @State private var controller = OnboardingController()
     @AppStorage("onboardingComplete") private var onboardingComplete = false
@@ -25,10 +28,13 @@ struct OnboardingView: View {
             Divider()
             footer
         }
-        .frame(width: 520, height: 460)
+        .frame(minWidth: 430, minHeight: 380)
         .onAppear {
             focusWindow()
             controller.refreshAll()
+        }
+        .onChange(of: appearsActive) {
+            if appearsActive { controller.refreshAll() }
         }
     }
 
@@ -45,7 +51,7 @@ struct OnboardingView: View {
         let step = controller.step.rawValue + 1
         let total = OnboardingController.Step.allCases.count
         return HStack(spacing: 10) {
-            Label("Welcome to Tatlin", systemImage: "waveform")
+            Label("Set Up Tatlin", systemImage: "waveform")
                 .font(.title3.bold())
             Spacer()
             Text("\(step) of \(total)")
@@ -83,7 +89,7 @@ struct OnboardingView: View {
             bullet("Microphone — to capture your voice")
             bullet("Screen & System Audio Recording — to capture remote participants")
             bullet("Calendars (optional) — to title each meeting from your calendar")
-            bullet("Models (~35 GB total) — ASR + LLM weights")
+            bullet("Required models — \(ByteCountFormatter.string(fromByteCount: catalog.rows.filter(\.isRequired).reduce(Int64(0)) { $0 + $1.totalBytes }, countStyle: .file))")
             Spacer()
         }
         .padding(20)
@@ -139,18 +145,26 @@ struct OnboardingView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            ForEach(catalog.rows) { row in
-                if ModelManifest.requiredKeys.contains(row.id) {
+            ForEach(catalog.rows.filter(\.isRequired)) { row in
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(row.spec.key).font(.callout.monospaced())
-                            Text(ByteCountFormatter.string(fromByteCount: row.totalBytes, countStyle: .file)).font(.caption)
-                        }
-                        Spacer()
-                        statusLabel(row.state)
+                        Text(row.spec.displayName)
+                        Spacer(minLength: 12)
                         actionButton(row)
                     }
-                    .padding(.vertical, 2)
+                    Text(row.formattedSize)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if row.state == .downloading, let fraction = row.downloadFraction {
+                        ProgressView(value: fraction) {
+                            Text("Downloading")
+                        } currentValueLabel: {
+                            Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                        }
+                        .accessibilityLabel("Downloading \(row.spec.displayName)")
+                    } else {
+                        statusLabel(row.state)
+                    }
                 }
             }
             Spacer()
@@ -166,33 +180,54 @@ struct OnboardingView: View {
         case .installed:    Label("Installed", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.caption)
         case .available:    Label("Not downloaded", systemImage: "arrow.down.circle").foregroundStyle(.secondary).font(.caption)
         case .downloading:  Text("Downloading…").font(.caption).foregroundStyle(.secondary)
-        case .failed(let m):Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption).lineLimit(1)
+        case .failed(let m):Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     @ViewBuilder private func actionButton(_ row: ModelCatalog.Row) -> some View {
         switch row.state {
         case .available, .failed:
-            Button("Download") { catalog.download(row.id) }
-                .buttonStyle(.bordered)
+            Button(row.state == .available ? "Download" : "Retry") { catalog.download(row.id) }
+                .accessibilityLabel(row.state == .available ? "Download \(row.spec.displayName)" : "Retry \(row.spec.displayName)")
         case .downloading, .installed:
             EmptyView()
         }
     }
 
     private var doneStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("You're all set", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+        let micReady = controller.microphoneStatus == .granted
+        let systemReady = controller.screenRecordingStatus == .granted
+        let ready = micReady && systemReady && catalog.isReady
+        return VStack(alignment: .leading, spacing: 14) {
+            Label(ready ? "Ready to Record" : "Setup Incomplete",
+                  systemImage: ready ? "checkmark.circle" : "exclamationmark.circle")
                 .font(.title3.bold())
-            Text("Click the Tatlin menubar icon when you're ready to record a meeting. Settings (vault folder, audio source, models) are under the gear icon in the menubar.")
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Text("You can re-run this guide any time from Settings → General.")
-                .font(.caption)
+            if ready {
+                Text("Choose Recording from the Tatlin menu bar icon to start a meeting.")
+            }
+            if !micReady {
+                Button("Open Microphone Settings…", action: controller.openMicrophoneSettings)
+            }
+            if !systemReady {
+                Button("Open Screen & System Audio Settings…", action: controller.openScreenRecordingSettings)
+            }
+            if !catalog.isReady {
+                Button("Open Models…") {
+                    settingsPane = .models
+                    finish()
+                    openSettings()
+                }
+            }
+            Text("You can reopen this guide from Settings → General.")
+                .font(.callout)
                 .foregroundStyle(.secondary)
         }
         .padding(20)
+    }
+
+    private func finish() {
+        onboardingComplete = true
+        dismissWindow(id: "onboarding")
     }
 
     // MARK: - Permission pane helper
@@ -254,15 +289,17 @@ struct OnboardingView: View {
 
     private var footer: some View {
         HStack {
+            if controller.step != .done {
+                Button("Set Up Later", action: finish)
+                    .keyboardShortcut(.cancelAction)
+            }
+            Spacer()
             Button("Back") { controller.back() }
                 .disabled(controller.step == .welcome)
             Spacer()
             if controller.step == .done {
-                Button("Finish") {
-                    onboardingComplete = true
-                    dismissWindow(id: "onboarding")
-                }
-                .keyboardShortcut(.defaultAction)
+                Button("Finish", action: finish)
+                    .keyboardShortcut(.defaultAction)
             } else {
                 if controller.step == .calendar || controller.step == .models {
                     Button("Skip") { controller.next() }
