@@ -14,7 +14,7 @@ final class GoogleCalendarConnection {
         let client_secret: String
     }
 
-    private struct ClientFile: Decodable { let installed: Client }
+    private struct ClientFile: Codable { let installed: Client }
     private struct Credentials: Codable {
         let client: Client
         let refreshToken: String
@@ -32,6 +32,7 @@ final class GoogleCalendarConnection {
     private(set) var accountID: String?
     private(set) var busy = false
     private(set) var issue: String?
+    private(set) var hasConfiguredClient = false
     private var credentials: Credentials?
     private var access: Token?
     private var expiry = Date.distantPast
@@ -39,6 +40,9 @@ final class GoogleCalendarConnection {
     private var generation = UUID()
 
     init() {
+        if let configuredClientURL {
+            hasConfiguredClient = FileManager.default.fileExists(atPath: configuredClientURL.path)
+        }
         do {
             if let data = try Self.readCredential() {
                 let saved = try JSONDecoder().decode(Credentials.self, from: data)
@@ -50,17 +54,72 @@ final class GoogleCalendarConnection {
 
     func connect() {
         guard !busy else { return }
+        if let configuredClientURL, hasConfiguredClient {
+            connect(using: configuredClientURL, errorMessage: "The local Google Calendar client configuration could not be read.")
+            return
+        }
+        importDesktopClient()
+        if let configuredClientURL, hasConfiguredClient {
+            connect(using: configuredClientURL, errorMessage: "The local Google Calendar client configuration could not be read.")
+        }
+    }
+
+    func importDesktopClient() {
+        guard !busy, !hasConfiguredClient else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.prompt = "Choose OAuth Client"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        importDesktopClient(from: url)
+    }
+
+    private var configuredClientURL: URL? {
+        try? SessionStore().root.appendingPathComponent("google-calendar-client.json")
+    }
+
+    private func connect(using url: URL, errorMessage: String) {
         do {
-            let client = try JSONDecoder().decode(ClientFile.self, from: Data(contentsOf: url)).installed
-            guard client.client_id.hasSuffix(".apps.googleusercontent.com"), !client.client_secret.isEmpty else {
-                throw GoogleCalendarError.reconnect
-            }
+            let client = try readClient(at: url)
             runConnection { try await self.authorize(client) }
-        } catch { issue = "Choose the Desktop app OAuth client JSON from Google Cloud." }
+        } catch { issue = errorMessage }
+    }
+
+    private func importDesktopClient(from url: URL) {
+        guard url.isFileURL, url.pathExtension.lowercased() == "json",
+              let configuredClientURL else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let client = try readClient(at: url)
+            let data = try JSONEncoder().encode(ClientFile(installed: client))
+            let files = FileManager.default
+            let directory = configuredClientURL.deletingLastPathComponent()
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            let temporary = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: temporary, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: temporary) }
+            let staged = temporary.appendingPathComponent("client.json")
+            try data.write(to: staged)
+            try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: staged.path)
+            try files.moveItem(at: staged, to: configuredClientURL)
+            hasConfiguredClient = true
+            issue = nil
+        } catch {
+            issue = "Could not import the Google Calendar client. Choose the Desktop app OAuth client JSON from Google Cloud."
+        }
+    }
+
+    private func readClient(at url: URL) throws -> Client {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size <= 100_000 else {
+            throw GoogleCalendarError.reconnect
+        }
+        let client = try JSONDecoder().decode(ClientFile.self, from: Data(contentsOf: url)).installed
+        guard client.client_id.hasSuffix(".apps.googleusercontent.com"), !client.client_secret.isEmpty else {
+            throw GoogleCalendarError.reconnect
+        }
+        return client
     }
 
     func reconnect() {
