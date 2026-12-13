@@ -50,17 +50,34 @@ final class GoogleCalendarConnection {
 
     func connect() {
         guard !busy else { return }
+        if let configuredClientURL, hasConfiguredClient {
+            connect(using: configuredClientURL, errorMessage: "The local Google Calendar client configuration could not be read.")
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.prompt = "Choose OAuth Client"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        connect(using: url, errorMessage: "Choose the Desktop app OAuth client JSON from Google Cloud.")
+    }
+
+    private var configuredClientURL: URL? {
+        try? SessionStore().root.appendingPathComponent("google-calendar-client.json")
+    }
+
+    var hasConfiguredClient: Bool {
+        guard let configuredClientURL else { return false }
+        return FileManager.default.fileExists(atPath: configuredClientURL.path)
+    }
+
+    private func connect(using url: URL, errorMessage: String) {
         do {
             let client = try JSONDecoder().decode(ClientFile.self, from: Data(contentsOf: url)).installed
             guard client.client_id.hasSuffix(".apps.googleusercontent.com"), !client.client_secret.isEmpty else {
                 throw GoogleCalendarError.reconnect
             }
             runConnection { try await self.authorize(client) }
-        } catch { issue = "Choose the Desktop app OAuth client JSON from Google Cloud." }
+        } catch { issue = errorMessage }
     }
 
     func reconnect() {
