@@ -2,16 +2,8 @@ import AppKit
 import SwiftUI
 import TatlinKit
 
-private let calendarSkipListPlaceholder = """
-Out of Office
-OOO
-Focus Time
-Focus
-Busy
-"""
-
 enum SettingsPane: String {
-    case general, models, storage, about
+    case general, calendar, models, storage, about
 }
 
 /// Settings window (M3.6): vault path, audio source, output language, owner name, models.
@@ -24,7 +16,6 @@ struct SettingsView: View {
     @AppStorage("outputLanguage") private var outputLanguage = "match"
     @AppStorage("spokenLanguage") private var spokenLanguage = "auto"
     @AppStorage("ownerName") private var ownerName = "You"
-    @AppStorage("calendarSkipList") private var calendarSkipListRaw = ""
     @AppStorage("onboardingComplete") private var onboardingComplete = false
 
     @Environment(ModelCatalog.self) private var catalog
@@ -38,6 +29,9 @@ struct SettingsView: View {
             generalTab
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsPane.general)
+            CalendarSettingsView()
+                .tabItem { Label("Calendar", systemImage: "calendar") }
+                .tag(SettingsPane.calendar)
             modelsTab
                 .tabItem { Label("Models", systemImage: "shippingbox") }
                 .tag(SettingsPane.models)
@@ -125,31 +119,6 @@ struct SettingsView: View {
                 Text("Launch")
             }
 
-            Section {
-                TextField(
-                    "Skip-list",
-                    text: $calendarSkipListRaw,
-                    prompt: Text(calendarSkipListPlaceholder),
-                    axis: .vertical
-                )
-                .lineLimit(3...8)
-                .textFieldStyle(.roundedBorder)
-                .font(.body.monospaced())
-
-                HStack {
-                    Spacer()
-                    Button("Reset to defaults") {
-                        calendarSkipListRaw = calendarSkipListPlaceholder
-                    }
-                    .disabled(calendarSkipListRaw == calendarSkipListPlaceholder)
-                }
-            } header: {
-                Text("Calendar skip-list")
-            } footer: {
-                Text("One title per line, case-insensitive. Matching events are treated as non-meetings and excluded from the Start picker. Leave blank to use the defaults shown as placeholder.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         }
         .formStyle(.grouped)
     }

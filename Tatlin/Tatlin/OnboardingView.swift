@@ -126,15 +126,15 @@ struct OnboardingView: View {
     }
 
     private var calendarStep: some View {
-        permissionPane(
-            title: "Calendar (optional)",
-            description: "Lets Tatlin title each session from the meeting on your calendar and prefill attendees as known speakers. Read-only — nothing is written or modified.",
-            status: controller.calendarStatus,
-            grantTitle: "Grant access",
-            grant: { Task { await controller.requestCalendar(); focusWindow() } },
-            openSettings: controller.openCalendarSettings,
-            footnote: "Skipping this is fine — sessions get a timestamped default name."
-        )
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Calendar (optional)").font(.title3.bold())
+            Text("Choose which calendars Tatlin can use for meeting titles and invitees.")
+            Button("Open Calendar Settings…") {
+                settingsPane = .calendar
+                openSettings()
+            }
+        }
+        .padding(20)
     }
 
     @ViewBuilder private var modelStep: some View {

@@ -54,12 +54,17 @@ final class AppModel {
     /// Sessions whose audio is captured but whose pipeline hasn't reached output. Re-runnable
     /// via `resume(_:)`. Refreshed on init and whenever a pipeline cycle finishes.
     var resumableSessions: [Session] = []
-    /// Candidate events to surface in the EventPickerView (M3.1b). Non-empty means a picker
-    /// should be shown for the currently capturing session. UUID token bumps on every show
-    /// so SwiftUI `.onChange` fires even when the list shape is repeated.
-    var pendingPickerCandidates: [EventSnapshot] = []
-    var pendingPickerToken: UUID? = nil
-    private var pendingPickerSessionID: String? = nil
+    struct NamingPrompt: Identifiable {
+        let sessionID: String
+        let date: Date
+        let name: RecordingName
+        var id: UUID { name.token }
+    }
+
+    private(set) var namingPrompt: NamingPrompt?
+    private(set) var namingToken: UUID?
+    private(set) var pendingNames: [NamingPrompt] = []
+    private(set) var namingNotice: String?
 
     var isRecording: Bool { capture == .recording }
     /// True while a Start is in flight (engine spinning up). Blocks a re-entrant Start and
@@ -106,6 +111,7 @@ final class AppModel {
         lastOutput = UserDefaults.standard.url(forKey: "lastExportURL")
         exportNotice = UserDefaults.standard.string(forKey: "lastExportNotice")
         refreshResumable()
+        recoverNames()
         Task {
             _ = try? await UNUserNotificationCenter.current()
                 .requestAuthorization(options: [.alert, .sound])
@@ -118,47 +124,126 @@ final class AppModel {
 
     // MARK: - Event picker (M3.1b)
 
-    /// Apply the chosen calendar event to the in-flight session: update title + event metadata
-    /// in session.json. Capture continues unaffected.
-    func selectPickedEvent(_ snapshot: EventSnapshot) {
-        guard let id = pendingPickerSessionID else { dismissPicker(); return }
+    func presentName(for id: String) {
+        guard let prompt = pendingNames.first(where: { $0.sessionID == id }) else { return }
+        namingPrompt = prompt
+        namingToken = UUID()
+    }
+
+    func closeNamingWindow(_ id: UUID) {
+        if namingPrompt?.id == id { namingPrompt = nil }
+    }
+
+    func submitName(for prompt: NamingPrompt, title: String, event: EventSnapshot? = nil) {
         do {
-            var session = try store.load(id: id)
-            session.title = snapshot.title
-            session.event = snapshot
-            try store.write(session)
-        } catch {
-            // Non-fatal: session.json was already written with the default name.
-            log.error("picker: failed to update session metadata: \(error.localizedDescription, privacy: .public)")
-        }
-        dismissPicker()
+            guard var request = try store.recordingName(for: prompt.sessionID),
+                  request.token == prompt.id, request.state.needsInput else { return }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let singleLine = trimmed.split(whereSeparator: \.isNewline).joined(separator: " ")
+            request.state = .decided(title: singleLine.isEmpty ? Session.defaultTitle(for: prompt.date) : singleLine,
+                                     event: event)
+            try store.saveRecordingName(request, for: prompt.sessionID)
+            if namingPrompt?.id == prompt.id { namingPrompt = nil }
+            refreshPendingNames()
+            finishNaming(for: prompt.sessionID)
+        } catch { namingNotice = error.localizedDescription }
     }
 
-    /// Apply a user-typed custom name to the in-flight session.
-    func selectCustomTitle(_ title: String) {
-        guard let id = pendingPickerSessionID else { dismissPicker(); return }
+    private func refreshPendingNames() {
+        pendingNames = ((try? store.list()) ?? []).compactMap { session in
+            guard let name = try? store.recordingName(for: session.id),
+                  name.state.needsInput, session.captureStatus != .empty else { return nil }
+            return NamingPrompt(sessionID: session.id, date: session.createdAt, name: name)
+        }
+    }
+
+    private func recoverNames() {
+        for session in (try? store.list()) ?? [] {
+            guard var name = try? store.recordingName(for: session.id) else { continue }
+            if case .lookingUp = name.state {
+                name.state = .optionalName(unavailable: [])
+                try? store.saveRecordingName(name, for: session.id)
+            } else if case .decided = name.state {
+                reconcileName(for: session.id)
+            }
+        }
+        refreshPendingNames()
+    }
+
+    func retryPendingRenames() {
+        namingNotice = nil
+        for session in (try? store.list()) ?? [] {
+            reconcileName(for: session.id)
+        }
+    }
+
+    private func reconcileName(for id: String) {
+        guard currentID != id, !processing.contains(where: { $0.id == id }),
+              let request = try? store.recordingName(for: id), case .decided = request.state else { return }
+        let vaultURL = VaultBookmark.access().directory
+        defer { vaultURL?.stopAccessingSecurityScopedResource() }
         do {
-            var session = try store.load(id: id)
-            session.title = title
-            session.event = nil
-            try store.write(session)
-        } catch {
-            log.error("picker: failed to update session title: \(error.localizedDescription, privacy: .public)")
+            if let result = try store.settleRecordingName(for: id), lastOutput == result.previousURL {
+                lastOutput = result.url
+                UserDefaults.standard.set(result.url, forKey: "lastExportURL")
+            }
+        } catch { namingNotice = "Recording title update pending. \(error.localizedDescription)" }
+    }
+
+    private func finishNaming(for id: String) {
+        // Stop keeps currentID until its audio and session metadata have been finalized.
+        guard currentID != id, !processing.contains(where: { $0.id == id }) else { return }
+        if let request = try? store.recordingName(for: id), request.state.waitsForCalendar { return }
+        reconcileName(for: id)
+        if let session = try? store.load(id: id), session.captureStatus == .finished,
+           !session.completedStages.contains(.output) {
+            enqueueProcessing(id, title: session.title)
         }
-        dismissPicker()
     }
 
-    /// Close the picker, leaving the default timestamped title in place.
-    func dismissPicker() {
-        pendingPickerCandidates = []
-        pendingPickerToken = nil
-        pendingPickerSessionID = nil
+    private func lookupName(for session: Session, settings: AppSettings, token: UUID) async {
+        let service = CalendarService(skipList: settings.calendarSkipList)
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            applyLookup(CalendarLookupResult(unavailableSources: [CalendarService.localSourceName]),
+                        to: session, token: token)
+        }
+        defer { deadline.cancel() }
+        let result = await Task.detached {
+            service.selectedCandidates(at: session.createdAt, calendarIDs: settings.localCalendarIDs)
+        }.value
+        applyLookup(result, to: session, token: token)
     }
 
-    /// Re-run the pipeline for a captured-but-unprocessed session by queueing it behind any
-    /// in-flight processing. Allowed while another session processes; not while recording.
+    private func applyLookup(_ result: CalendarLookupResult, to session: Session, token: UUID) {
+        do {
+            guard var request = try store.recordingName(for: session.id), request.token == token,
+                  case .lookingUp = request.state else { return }
+            if let match = result.automaticMatch {
+                request.state = .decided(title: match.title, event: match)
+            } else if result.events.count > 1 {
+                request.state = .chooseEvent(result.events, unavailable: result.unavailableSources)
+            } else {
+                request.state = .optionalName(unavailable: result.unavailableSources)
+            }
+            try store.saveRecordingName(request, for: session.id)
+            refreshPendingNames()
+            if request.state.needsInput, namingPrompt == nil {
+                presentName(for: session.id)
+            }
+            finishNaming(for: session.id)
+        } catch {
+            namingNotice = error.localizedDescription
+        }
+    }
+
     func resume(_ sessionID: String) {
         guard capture == .idle else { return }
+        if let request = try? store.recordingName(for: sessionID), request.state.waitsForCalendar {
+            presentName(for: sessionID)
+            return
+        }
+        reconcileName(for: sessionID)
         let title = (try? store.load(id: sessionID).title) ?? sessionID
         enqueueProcessing(sessionID, title: title)
     }
@@ -218,18 +303,12 @@ final class AppModel {
                 capture = .recording
                 preventSleepWhileRecording()
 
-                // Capture is live — now resolve the calendar event (ADR-13) and patch the
-                // session. Skip-list is read fresh so a Settings edit applies on the next Start.
-                // Guard on `currentID == id` so a fast stop before resolution is respected.
-                switch await CalendarService(skipList: settings.calendarSkipList).currentCandidates(at: now) {
-                case .single(let snap) where currentID == id:
-                    applyEventMetadata(snap, to: id)
-                case .multiple(let snaps) where currentID == id:
-                    pendingPickerSessionID = id
-                    pendingPickerCandidates = snaps
-                    pendingPickerToken = UUID()
-                default:
-                    break   // no match, or stopped before the calendar resolved
+                let request = RecordingName(state: .lookingUp)
+                do {
+                    try store.saveRecordingName(request, for: id)
+                    await lookupName(for: session, settings: settings, token: request.token)
+                } catch {
+                    namingNotice = error.localizedDescription
                 }
             } catch let error as CaptureError {
                 capture = .idle
@@ -243,41 +322,26 @@ final class AppModel {
         }
     }
 
-    /// Patch an already-capturing session with the resolved calendar event metadata (title +
-    /// event). Non-fatal: on failure the session keeps its timestamped default name.
-    private func applyEventMetadata(_ snapshot: EventSnapshot, to id: String) {
-        do {
-            var session = try store.load(id: id)
-            session.title = snapshot.title
-            session.event = snapshot
-            try store.write(session)
-        } catch {
-            log.error("start: couldn't attach event metadata: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     private func stop() {
         guard capture == .recording else { return }
         capture = .stopping
         Task {
             allowSleep()  // recording is ending — let the system idle-sleep normally again
             let id = currentID
-            currentID = nil
             do {
                 try await recorder?.stop()
             } catch {
                 recorder = nil
+                currentID = nil
                 capture = .idle
                 lastResult = .failed((error as? CaptureError).map(Self.message(for:)) ?? error.localizedDescription)
                 refreshResumable()
                 return
             }
             recorder = nil
+            currentID = nil
             capture = .idle                  // ready to record again immediately
-            if let id {
-                let title = (try? store.load(id: id).title) ?? id
-                enqueueProcessing(id, title: title)
-            }
+            if let id { finishNaming(for: id) }
         }
     }
 
@@ -320,6 +384,7 @@ final class AppModel {
                 lastResult = .failed(error.localizedDescription)
             }
             processing.removeFirst()
+            reconcileName(for: job.id)
             processingMessage = nil
             refreshResumable()
         }
@@ -509,6 +574,7 @@ struct AppSettings {
     var ownerName: String
     /// Resolved skip-list: the user's custom entries when non-empty, else `defaultSkipList`.
     var calendarSkipList: [String]
+    var localCalendarIDs: Set<String>
     /// Spoken-language hint for ASR; `nil` = auto-detect (engine default).
     var spokenLanguage: String?
 
@@ -551,6 +617,7 @@ struct AppSettings {
             outputLanguage: language,
             ownerName: owner.isEmpty ? "You" : owner,
             calendarSkipList: skipList,
+            localCalendarIDs: CalendarSettingsView.selectedLocalIDs,
             spokenLanguage: spoken
         )
     }

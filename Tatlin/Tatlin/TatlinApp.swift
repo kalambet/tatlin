@@ -37,7 +37,7 @@ struct TatlinApp: App {
                 .environment(catalog)
         }
 
-        Window("Pick a meeting", id: "event-picker") {
+        Window("Name Recording", id: "event-picker") {
             EventPickerView(model: model)
         }
         .windowResizability(.contentMinSize)
@@ -77,7 +77,7 @@ private final class TerminationDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// The menu bar icon view, hosting the `openWindow` env so it can act on `pendingPickerToken`
+/// The menu bar icon view, hosting the `openWindow` env so it can act on `namingToken`
 /// flips without leaking SwiftUI environment into `AppModel`.
 private struct MenuBarLabel: View {
     let model: AppModel
@@ -89,7 +89,7 @@ private struct MenuBarLabel: View {
         menuBarImage
             .accessibilityLabel("Tatlin")
             .accessibilityValue(model.isProcessing ? "\(model.menuStatusText) Processing notes" : model.menuStatusText)
-            .onChange(of: model.pendingPickerToken) { _, newToken in
+            .onChange(of: model.namingToken) { _, newToken in
                 if newToken != nil { openWindow(id: "event-picker") }
             }
             .onChange(of: model.speakerNamingToken) { _, newToken in

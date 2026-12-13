@@ -83,6 +83,28 @@ public enum EventResolution: Sendable {
     case multiple([EventSnapshot])
 }
 
+public struct CalendarLookupResult: Sendable {
+    public var events: [EventSnapshot]
+    public var unavailableSources: [String]
+
+    public init(events: [EventSnapshot] = [], unavailableSources: [String] = []) {
+        self.events = events
+        self.unavailableSources = unavailableSources
+    }
+
+    public var automaticMatch: EventSnapshot? {
+        guard events.count == 1, unavailableSources.isEmpty else { return nil }
+        return events.first
+    }
+}
+
+public struct LocalCalendar: Sendable {
+    public let id: String
+    public let title: String
+    public let account: String
+    public let color: String?
+}
+
 /// Resolve an array of filtered candidates into an `EventResolution`.
 public func resolveEvents(_ candidates: [CandidateEvent]) -> EventResolution {
     switch candidates.count {
@@ -122,6 +144,7 @@ public func snapshot(from candidate: CandidateEvent) -> EventSnapshot {
 /// Calendar permission is optional — if denied, the service silently degrades to `.none`.
 @available(macOS 14, *)
 public final class CalendarService: Sendable {
+    public static let localSourceName = "macOS Calendar"
     // EKEventStore is a class type and non-Sendable; it's created inside async methods
     // rather than stored as a property, keeping this type Sendable.
 
@@ -169,6 +192,53 @@ public final class CalendarService: Sendable {
 
         let filtered = meetingCandidates(from: candidates, skipList: skipList)
         return resolveEvents(filtered)
+    }
+
+    public func localCalendars() -> [LocalCalendar] {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else { return [] }
+        return EKEventStore().calendars(for: .event).map { calendar in
+            let rgb = calendar.cgColor?.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                 intent: .defaultIntent, options: nil)?.components
+            let color = rgb.flatMap { components in
+                components.count >= 3
+                    ? components.prefix(3).map { String(format: "%02X", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
+                    : nil
+            }
+            return LocalCalendar(id: calendar.calendarIdentifier, title: calendar.title,
+                                 account: calendar.source?.title ?? "", color: color)
+        }.sorted { ($0.account, $0.title, $0.id) < ($1.account, $1.title, $1.id) }
+    }
+
+    /// App lookup requires an explicit allowlist. An empty set never searches the event store.
+    public func selectedCandidates(at date: Date, calendarIDs: Set<String>) -> CalendarLookupResult {
+        guard !calendarIDs.isEmpty else { return CalendarLookupResult() }
+        let source = Self.localSourceName
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            return CalendarLookupResult(unavailableSources: [source])
+        }
+        let store = EKEventStore()
+        let calendars = store.calendars(for: .event).filter { calendarIDs.contains($0.calendarIdentifier) }
+        let unavailable = calendars.count == calendarIDs.count ? [] : [source]
+        guard !calendars.isEmpty else { return CalendarLookupResult(unavailableSources: unavailable) }
+        let predicate = store.predicateForEvents(withStart: date.addingTimeInterval(-1),
+                                                 end: date.addingTimeInterval(1), calendars: calendars)
+        let events = store.events(matching: predicate).compactMap { event -> EventSnapshot? in
+            guard let calendar = event.calendar, calendarIDs.contains(calendar.calendarIdentifier),
+                  event.status != .canceled,
+                  event.attendees?.contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }) != true,
+                  let start = event.startDate, let end = event.endDate else { return nil }
+            var candidate = makeCandidateEvent(from: event)
+            candidate.title = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidate.title.isEmpty, start <= date, date < end,
+                  !isNonMeeting(candidate, skipList: skipList) else { return nil }
+            candidate.notes = nil
+            candidate.calendarTitle = [calendar.source?.title, calendar.title].compactMap { $0 }.joined(separator: " · ")
+            var result = snapshot(from: candidate)
+            result.eventIdentifier = "macOS/\(calendar.calendarIdentifier)/\(candidate.identifier)/\(start.timeIntervalSince1970)"
+            result.providerName = source
+            return result
+        }
+        return CalendarLookupResult(events: events, unavailableSources: unavailable)
     }
 
     // MARK: - EKEvent → CandidateEvent

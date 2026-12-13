@@ -28,6 +28,7 @@ public struct EventSnapshot: Codable, Sendable {
     public var endDate: Date?
     /// Title of the source calendar (e.g. "Work", "Personal").
     public var calendarTitle: String?
+    public var providerName: String?
 
     public init(
         eventIdentifier: String? = nil,
@@ -37,7 +38,8 @@ public struct EventSnapshot: Codable, Sendable {
         notes: String? = nil,
         startDate: Date? = nil,
         endDate: Date? = nil,
-        calendarTitle: String? = nil
+        calendarTitle: String? = nil,
+        providerName: String? = nil
     ) {
         self.eventIdentifier = eventIdentifier
         self.seriesID = seriesID
@@ -47,5 +49,6 @@ public struct EventSnapshot: Codable, Sendable {
         self.startDate = startDate
         self.endDate = endDate
         self.calendarTitle = calendarTitle
+        self.providerName = providerName
     }
 }
