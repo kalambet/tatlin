@@ -228,6 +228,8 @@ Icon Composer `.icon` (macOS 26 Liquid Glass) is optional polish — see the fol
 
 **Personal installation.** Run `scripts/release.sh --dry-run` to check the Developer ID Application identity, then `scripts/release.sh` to archive and verify Tatlin. The script prints the exported app path and records the source commit, version, team, timestamp, entitlements and signature details beside the archive. Copy that entire Tatlin.app bundle into /Applications using Finder or ditto. Run `codesign --verify --deep --strict --verbose=2 /Applications/Tatlin.app` on the installed copy.
 
+**Personal Google Calendar setup.** In a Google Cloud project owned by the account that will connect, enable the Google Calendar API and configure a [Personal OAuth audience](https://support.google.com/cloud/answer/15549945) with a Desktop app client. Download the Desktop client JSON locally. In Tatlin, open **Settings → Calendar → Google Calendar → Connect…**, select the JSON and complete consent in the browser. Check the calendars Tatlin may use, then relaunch and verify the selection and calendar refresh. Keep the JSON outside version control. Tatlin stores the client and refresh token in Keychain. [Desktop OAuth setup](https://support.google.com/cloud/answer/15544987#quick-setup-for-personal-use)
+
 For a public direct download, configure a notarytool keychain profile and run `NOTARIZE=true MAKE_DMG=true scripts/release.sh`. The personal install uses the signed app directly.
 
 ---

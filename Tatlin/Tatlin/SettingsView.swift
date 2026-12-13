@@ -29,7 +29,7 @@ struct SettingsView: View {
             generalTab
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsPane.general)
-            CalendarSettingsView()
+            CalendarSettingsView(google: model.googleCalendar)
                 .tabItem { Label("Calendar", systemImage: "calendar") }
                 .tag(SettingsPane.calendar)
             modelsTab

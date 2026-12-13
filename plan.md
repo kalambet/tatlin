@@ -49,6 +49,8 @@ The supplied Things 3 screenshot is a reference for the macOS interaction. Use T
 
 The macOS Calendar pane, selected-calendar lookup, session-specific naming and late Markdown rename are implemented for the first PR. Local arm64 Release build and all 116 package tests passed, including independent pending names and protection of an externally edited note. Signed live acceptance and Google-specific rows remain open.
 
+The separate Google PR adds the direct API client, independent checklist, browser authorization, Keychain storage, and a loopback callback. The stacked branch passed the local arm64 Release build and all 118 package tests, including paginated lists, cancellation and time-boundary filters. Live Google consent, signed sandbox callback and Keychain acceptance require the pilot's Desktop OAuth client and account.
+
 Run the deterministic cases first with a fixed clock, mocked Google responses and a disposable session store. Then use a signed sandbox build and temporary calendars with fake titles and synthetic invitee metadata. Use a short recording with identifiable audio markers and an isolated notes destination. Compress the example event times to minute-sized intervals for the live run. Authorize Google with the chosen pilot account and avoid sending invitations to real participants.
 
 | Case | Expected result |
