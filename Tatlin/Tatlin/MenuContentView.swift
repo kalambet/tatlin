@@ -2,31 +2,18 @@ import AppKit
 import SwiftUI
 import TatlinKit
 
-/// The native menu shown from the menubar icon, rendered as a real `NSMenu` via
-/// `MenuBarExtra { … }.menuBarExtraStyle(.menu)` (see `TatlinApp`). Recording is a checkmark
-/// `Toggle` — the same affordance AppKit uses for the connected Wi-Fi network
-/// (`NSMenuItem.state == .on`); resumable sessions live in a native "Resume" submenu; and the
-/// pipeline status is a disabled header item. Because nothing here is custom-drawn, the menu
-/// inherits the system's metrics, highlight, keyboard navigation, and VoiceOver for free.
 struct MenuContentView: View {
     let model: AppModel
     @Environment(ModelCatalog.self) private var catalog
 
-    var body: some View {
-        // Non-interactive status header — a bare Label renders as a disabled menu item.
-        Label(statusText, systemImage: statusSymbol)
+    @AppStorage("settingsPane") private var settingsPane: SettingsPane = .general
+    @Environment(\.openSettings) private var openSettings
 
-        // A previous session can still be processing in the background while you record/idle.
+    var body: some View {
+        Label(model.menuStatusText, systemImage: statusSymbol)
+
         if model.isProcessing {
             Label(processingText, systemImage: "hourglass")
-        }
-
-        if !catalog.isReady {
-            Divider()
-            Label("On-device models not installed", systemImage: "exclamationmark.triangle.fill")
-            SettingsLink {
-                Label("Open Settings → Models", systemImage: "arrow.down.circle")
-            }
         }
 
         Divider()
@@ -41,9 +28,20 @@ struct MenuContentView: View {
         .disabled(model.capture == .stopping || model.isStarting || (!catalog.isReady && !model.isRecording))   // recording stays available even while a prior session processes
         .keyboardShortcut("r")
 
+        if !catalog.isReady {
+            Label("Model downloads required", systemImage: "exclamationmark.triangle.fill")
+            Button("Open Models…") {
+                settingsPane = .models
+                openSettings()
+            }
+        }
+
         if let notice = model.exportNotice {
             Text(notice)
-            SettingsLink { Label("Choose vault folder…", systemImage: "folder") }
+            Button("Open Vault Settings…") {
+                settingsPane = .general
+                openSettings()
+            }
         }
         if let url = model.lastOutput {
             Button("Show last notes in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -93,23 +91,13 @@ struct MenuContentView: View {
         .keyboardShortcut("q")
     }
 
-    /// One-line summary of the pipeline state for the disabled header item. Multi-line/colored
-    /// rendering isn't available in a native `NSMenu`, so processing/failure detail collapses
-    /// to a single line (the SF Symbol carries the state cue).
-    private var statusText: String {
-        if model.capture == .stopping { return "Stopping…" }
-        if model.isStarting { return "Starting…" }
-        if model.isRecording { return "Recording…" }
-        switch model.lastResult {
-        case .none: return "Idle"
-        case .done: return "Done"
-        case .failed(let message): return message
-        }
-    }
-
     private var statusSymbol: String {
-        if model.isStarting { return "record.circle" }
-        if model.isRecording { return "record.circle.fill" }
+        switch model.capture {
+        case .starting: return "record.circle"
+        case .recording: return "record.circle.fill"
+        case .stopping: return "stop.circle"
+        case .idle: break
+        }
         switch model.lastResult {
         case .none: return "circle"
         case .done: return "checkmark.circle.fill"
@@ -119,7 +107,7 @@ struct MenuContentView: View {
 
     /// Background-pipeline line, shown only while `model.isProcessing`.
     private var processingText: String {
-        let message = model.processingMessage ?? "Processing…"
+        let message = model.processingMessage.map { "Processing: \($0)" } ?? "Processing…"
         let queued = model.processing.count - 1
         return queued > 0 ? "\(message)  (+\(queued) queued)" : message
     }

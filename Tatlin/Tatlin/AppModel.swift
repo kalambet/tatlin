@@ -67,6 +67,22 @@ final class AppModel {
     var isStarting: Bool { capture == .starting }
     var isProcessing: Bool { !processing.isEmpty }
 
+    var menuStatusText: String {
+        switch capture {
+        case .starting: return "Starting recording…"
+        case .recording: return "Recording"
+        case .stopping: return "Stopping recording…"
+        case .idle:
+            switch lastResult {
+            case .none: return isProcessing ? "Ready to record" : "Idle"
+            case .done: return "Notes ready"
+            case .failed(let message): return message
+            }
+        }
+    }
+
+    var canRemoveModels: Bool { capture == .idle && !isProcessing }
+
     /// Menu bar glyph (M3.7): recording/starting show the red tower; otherwise the hourglass
     /// while a background pipeline runs; otherwise the idle tower.
     var menuBarIcon: MenuBarIcon {
@@ -361,7 +377,7 @@ final class AppModel {
 
         let output = try await pipeline.run(sessionID: id, fromStage: .output) { progress in
             Task { @MainActor in
-                self.processingMessage = "[\(progress.stage.rawValue)] \(progress.message)"
+                self.processingMessage = progress.message
             }
         }
         switch access {

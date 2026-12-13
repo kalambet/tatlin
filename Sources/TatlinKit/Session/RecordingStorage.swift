@@ -4,6 +4,7 @@ public struct RecordingStorage: Sendable {
     public struct Row: Identifiable, Sendable {
         public let id: String
         public let title: String
+        public let createdAt: Date
         public let directory: URL
         public let bytes: Int64
         public let removableBytes: Int64
@@ -51,7 +52,8 @@ public struct RecordingStorage: Sendable {
             let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
             let bytes = try files.reduce(Int64(0)) { try $0 + size($1) }
             let removable = session.completedStages.contains(.output) ? try audioFiles(session, in: dir).reduce(Int64(0)) { try $0 + size($1) } : 0
-            return Row(id: session.id, title: session.title, directory: dir, bytes: bytes, removableBytes: removable)
+            return Row(id: session.id, title: session.title, createdAt: session.createdAt,
+                       directory: dir, bytes: bytes, removableBytes: removable)
         }
     }
 

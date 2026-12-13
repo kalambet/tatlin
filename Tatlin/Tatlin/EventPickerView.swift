@@ -10,7 +10,8 @@ struct EventPickerView: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     @State private var customTitle: String = ""
-    @State private var customSelected: Bool = false
+    @State private var customSelected = false
+    @FocusState private var customNameFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -43,6 +44,7 @@ struct EventPickerView: View {
                     model.dismissPicker()
                     dismissWindow(id: "event-picker")
                 }
+                .keyboardShortcut(.cancelAction)
                 Spacer()
                 if customSelected {
                     Button("Use this name") {
@@ -57,7 +59,7 @@ struct EventPickerView: View {
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(minWidth: 400, idealWidth: 460)
         .onAppear {
             WindowFocus.bringToFront()  // LSUIElement app: force the picker window forward.
         }
@@ -69,18 +71,14 @@ struct EventPickerView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(c.title).font(.body)
-                HStack(spacing: 6) {
-                    if let timeText = Self.timeRange(c.startDate, c.endDate) {
-                        Text(timeText)
-                    }
-                    if !c.attendees.isEmpty {
-                        Text("• \(c.attendees.count) attendee\(c.attendees.count == 1 ? "" : "s")")
-                    }
-                    if let cal = c.calendarTitle, !cal.isEmpty {
-                        Text("• \(cal)")
-                    }
-                }
+                Text(c.title).font(.body).fixedSize(horizontal: false, vertical: true)
+                let details = [
+                    Self.timeRange(c.startDate, c.endDate),
+                    c.attendees.isEmpty ? nil : "\(c.attendees.count) attendee\(c.attendees.count == 1 ? "" : "s")",
+                    c.calendarTitle
+                ].compactMap { $0 }.filter { !$0.isEmpty }
+                Text(details.joined(separator: " · "))
+                    .fixedSize(horizontal: false, vertical: true)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
@@ -92,11 +90,15 @@ struct EventPickerView: View {
 
     @ViewBuilder private var customRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("None of these — use a custom name", isOn: $customSelected)
+            Toggle("Use a Custom Name", isOn: $customSelected)
+                .onChange(of: customSelected) { _, selected in
+                    customNameFocused = selected
+                }
 
             if customSelected {
                 TextField("Meeting name", text: $customTitle)
                     .textFieldStyle(.roundedBorder)
+                    .focused($customNameFocused)
             }
         }
         .padding(.vertical, 2)

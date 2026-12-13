@@ -33,27 +33,28 @@ struct TatlinApp: App {
         .menuBarExtraStyle(.menu)
 
         Settings {
-            SettingsView()
+            SettingsView(model: model)
                 .environment(catalog)
         }
 
         Window("Pick a meeting", id: "event-picker") {
             EventPickerView(model: model)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
         .defaultPosition(.center)
 
         Window("Name the speakers", id: "speaker-naming") {
             SpeakerNamingView(model: model)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
         .defaultPosition(.center)
 
         Window(onboardingWindowTitle, id: "onboarding") {
             OnboardingView()
                 .environment(catalog)
         }
-        .windowResizability(.contentSize)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 520, height: 460)
         .defaultPosition(.center)
     }
 }
@@ -86,6 +87,8 @@ private struct MenuBarLabel: View {
 
     var body: some View {
         menuBarImage
+            .accessibilityLabel("Tatlin")
+            .accessibilityValue(model.isProcessing ? "\(model.menuStatusText) Processing notes" : model.menuStatusText)
             .onChange(of: model.pendingPickerToken) { _, newToken in
                 if newToken != nil { openWindow(id: "event-picker") }
             }
