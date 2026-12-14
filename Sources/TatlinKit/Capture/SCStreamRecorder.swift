@@ -178,6 +178,7 @@ public actor SCStreamRecorder {
 
     private var stream: SCStream?
     private var bridge: StreamBridge?
+    private var acceptingStreamID: UUID?
     private let writers = WriterState()
 
     private var captureLease: CaptureLease?
@@ -235,6 +236,7 @@ public actor SCStreamRecorder {
             if !isRecording, captureLease === lease {
                 writers.activate(nil)
                 writers.close()
+                acceptingStreamID = nil
                 bridge = nil
                 captureLease = nil
                 captureID = nil
@@ -266,6 +268,7 @@ public actor SCStreamRecorder {
         let bridge = StreamBridge(recorder: self, writers: writers, origin: CMClock.hostTimeClock.time)
         self.bridge = bridge
         writers.activate(bridge.id)
+        acceptingStreamID = bridge.id
 
         let stream = try await buildStream(delegate: bridge)
 
@@ -317,6 +320,7 @@ public actor SCStreamRecorder {
         watchdogTask = nil
         restartTask?.cancel()
         restartTask = nil
+        acceptingStreamID = nil
         writers.activate(nil)
         let retiredStream = stream
         let retiredBridge = bridge
@@ -353,12 +357,12 @@ public actor SCStreamRecorder {
     }
 
     func writerFailed(_ error: CaptureError, source: UUID) {
-        guard bridge?.id == source, isRecording else { return }
+        guard acceptingStreamID == source, isRecording else { return }
         finishAutomatically(reason: error)
     }
 
     func didWrite(_ channel: WriterState.Channel, at time: ContinuousClock.Instant, active: Bool, source: UUID) {
-        guard bridge?.id == source, isRecording else { return }
+        guard acceptingStreamID == source, isRecording else { return }
         health?.receive(channel, at: time, active: active)
         if let health, health.lossBegan == nil {
             firstStreamError = nil
@@ -368,13 +372,14 @@ public actor SCStreamRecorder {
     }
 
     func streamDidStop(with error: Error, at time: ContinuousClock.Instant, source: UUID) {
-        guard bridge?.id == source, isRecording else { return }
+        guard acceptingStreamID == source, isRecording else { return }
         let underlying = error as NSError
         let detail = "\(underlying.domain) (\(underlying.code)): \(underlying.localizedDescription)"
         firstStreamError = firstStreamError ?? detail
         log.error("stream stopped: \(detail, privacy: .public)")
         health?.loseCapture(at: time)
         setStatus(.reconnecting)
+        acceptingStreamID = nil
         writers.activate(nil)
         requestRestart(reason: "stream stopped")
     }
@@ -436,6 +441,10 @@ public actor SCStreamRecorder {
 
     private func checkWatchdog() {
         guard isRecording else { return }
+        if let failure = writers.writeFailure {
+            finishAutomatically(reason: failure)
+            return
+        }
         switch health?.check(at: .now) {
         case .reconnect:
             setStatus(.reconnecting)
@@ -464,8 +473,9 @@ public actor SCStreamRecorder {
         }
     }
 
-    private func requestRestart(reason: String) {
-        guard restartTask == nil, let captureID, ContinuousClock.now >= nextRetry else { return }
+    private func requestRestart(reason: String, routeChanged: Bool = false) {
+        guard restartTask == nil, let captureID else { return }
+        guard (routeChanged && health?.lossBegan == nil) || ContinuousClock.now >= nextRetry else { return }
         nextRetry = ContinuousClock.now.advanced(by: .seconds(watchdogInterval))
         restartTask = Task {
             await attemptRestart(reason: reason, captureID: captureID)
@@ -480,6 +490,7 @@ public actor SCStreamRecorder {
         guard isRecording, let origin = bridge?.origin else { return }
         if health?.lossBegan == nil { health?.loseCapture(at: .now) }
         setStatus(.reconnecting)
+        acceptingStreamID = nil
         writers.activate(nil)
         bridge = nil
         if let old = stream {
@@ -500,6 +511,7 @@ public actor SCStreamRecorder {
             guard isRecording, self.captureID == captureID else { return }
             try Self.addOutputs(to: newStream, bridge: replacement)
             writers.activate(replacement.id)
+            acceptingStreamID = replacement.id
             stream = newStream
             try await newStream.startCapture()
             guard isRecording, self.captureID == captureID else {
@@ -509,6 +521,7 @@ public actor SCStreamRecorder {
             log.notice("replacement stream started; waiting for audio")
         } catch {
             guard isRecording, self.captureID == captureID else { return }
+            acceptingStreamID = nil
             writers.activate(nil)
             restartFailures += 1
             log.error("restart failed (attempt \(self.restartFailures)): \(String(reflecting: error), privacy: .public)")
@@ -571,7 +584,7 @@ public actor SCStreamRecorder {
         routeSettleTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            await self?.requestRestart(reason: "audio route changed")
+            await self?.requestRestart(reason: "audio route changed", routeChanged: true)
         }
     }
 }
