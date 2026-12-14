@@ -86,29 +86,75 @@ public struct SessionStore: Sendable {
 
     func finishCapture(id: String, interrupted: Bool) throws -> Bool {
         var session = try load(id: id)
-        let system = try CaptureRecovery.recover(artifactURL(for: id, named: session.systemAudioFile))
-        let mic = try CaptureRecovery.recover(artifactURL(for: id, named: session.micAudioFile))
+        if var parts = session.captureParts, var part = parts.popLast() {
+            let system = try recoverTrack(part.system, for: &session)
+            let mic = try recoverTrack(part.mic, for: &session)
+            let hasContinuation = system != nil || mic != nil
+            if hasContinuation {
+                part.system = system ?? part.system
+                part.mic = mic ?? part.mic
+                parts.append(part)
+                // The original audio is still readable. New audio makes all previous
+                // processing checkpoints stale, even before the joined files are published.
+                session.completedStages = [.capture]
+                session.processingCheckpoints = nil
+            } else {
+                session.retainedCaptureFiles = (session.retainedCaptureFiles ?? []) + [part.system, part.mic]
+            }
+            session.captureParts = parts.isEmpty ? nil : parts
+            session.completedStages.insert(.capture)
+            session.captureStatus = interrupted ? .interrupted : .finished
+            if hasContinuation { session.endedAt = interrupted ? nil : Date() }
+            try write(session)
+            return true
+        }
+        let system = try recoverTrack(session.systemAudioFile, for: &session)
+        let mic = try recoverTrack(session.micAudioFile, for: &session)
         let usable = system != nil || mic != nil
-        if let system { session.systemAudioFile = system.lastPathComponent }
-        if let mic { session.micAudioFile = mic.lastPathComponent }
+        if let system { session.systemAudioFile = system }
+        if let mic { session.micAudioFile = mic }
         session.captureStatus = usable ? (interrupted ? .interrupted : .finished) : .empty
         if usable { session.completedStages.insert(.capture) } else { session.completedStages.remove(.capture) }
-        if !interrupted { session.endedAt = Date() }
+        if !interrupted, session.endedAt == nil { session.endedAt = Date() }
         try write(session)
         return usable
     }
 
+    private func recoverTrack(_ name: String, for session: inout Session) throws -> String? {
+        let path = artifactURL(for: session.id, named: name)
+        guard let recovered = try CaptureRecovery.recover(path)?.lastPathComponent else { return nil }
+        if recovered != name {
+            session.retainedCaptureFiles = (session.retainedCaptureFiles ?? []) + [name]
+        }
+        return recovered
+    }
+
+    /// Call with the session lease held, before the recorder opens either writer.
+    func beginContinuation(_ session: Session) throws -> Session.CapturePart {
+        guard session.canResumeRecording else { throw CaptureError.sessionInUse }
+        let id = UUID()
+        let part = Session.CapturePart(id: id, system: "part-\(id)-system.wav", mic: "part-\(id)-mic.wav")
+        var active = session
+        active.captureParts = (active.captureParts ?? []) + [part]
+        active.captureStatus = .recording
+        active.completedStages.remove(.capture)
+        try write(active)
+        return part
+    }
+
     public func resumable() throws -> [Session] {
         var result: [Session] = []
-        for session in try list() where !session.completedStages.contains(.output) && session.captureStatus != .empty {
+        for candidate in try list() {
+            guard !candidate.completedStages.contains(.output), candidate.captureStatus != .empty,
+                  let lease = try CaptureLease(directory: directory(for: candidate.id)) else { continue }
+            defer { withExtendedLifetime(lease) {} }
+            let session = try load(id: candidate.id)
+            guard !session.completedStages.contains(.output), session.captureStatus != .empty else { continue }
             if session.completedStages.contains(.capture), session.captureStatus != nil {
                 result.append(session)
                 continue
             }
-            guard let lease = try CaptureLease(directory: directory(for: session.id)) else { continue }
-            let usable = try withExtendedLifetime(lease) {
-                try finishCapture(id: session.id, interrupted: !session.completedStages.contains(.capture))
-            }
+            let usable = try finishCapture(id: session.id, interrupted: !session.completedStages.contains(.capture))
             if usable { result.append(try load(id: session.id)) }
         }
         return result

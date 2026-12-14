@@ -28,6 +28,22 @@ public struct Session: Codable, Sendable {
     /// Relative filenames within the session directory.
     public var systemAudioFile: String
     public var micAudioFile: String
+
+    struct CapturePart: Codable, Sendable {
+        let id: UUID
+        var system: String
+        var mic: String
+    }
+
+    /// Continuations remain separate until the pipeline can join and commit both tracks.
+    var captureParts: [CapturePart]?
+    var retainedCaptureFiles: [String]?
+
+    public var canResumeRecording: Bool {
+        captureStatus == .interrupted && completedStages.contains(.capture)
+            && !completedStages.contains(.output) && lastExport == nil
+    }
+
     public struct ExportReceipt: Codable, Sendable {
         public let url: URL
         public let sha256: String

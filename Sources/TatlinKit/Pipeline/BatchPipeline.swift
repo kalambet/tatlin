@@ -116,6 +116,11 @@ public struct BatchPipeline: Sendable {
         let dir = store.directory(for: sessionID)
         guard let lease = try CaptureLease(directory: dir) else { throw CaptureError.sessionInUse }
         defer { withExtendedLifetime(lease) {} }
+        // Respect pending calendar decisions before doing any work to join the audio.
+        if try store.recordingName(for: sessionID)?.state.waitsForCalendar == true {
+            throw RecordingNameError.awaitingCalendar
+        }
+        try store.joinCaptureParts(for: sessionID)
         let session = try store.applyRecordingName(to: store.load(id: sessionID))
 
         let series = try loadSeriesContext(for: session)

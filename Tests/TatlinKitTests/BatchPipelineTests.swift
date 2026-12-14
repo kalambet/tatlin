@@ -151,6 +151,9 @@ struct BatchPipelineTests {
             let url = store.artifactURL(for: id, named: file)
             #expect(try AVAudioFile(forReading: url).length == 384_000)
         }
+        let originalDigests = try [recovered.systemAudioFile, recovered.micAudioFile].map {
+            try FileDigest.sha256(at: store.artifactURL(for: id, named: $0))
+        }
 
         let pipeline = pipeline(store, audioSource: .merged)
         await #expect(throws: RecordingNameError.self) {
@@ -169,6 +172,9 @@ struct BatchPipelineTests {
         let receipt = try #require(store.load(id: id).lastExport)
         #expect(receipt.url == output)
         #expect(receipt.sha256 == (try FileDigest.sha256(at: output)))
+        #expect(try [recovered.systemAudioFile, recovered.micAudioFile].map {
+            try FileDigest.sha256(at: store.artifactURL(for: id, named: $0))
+        } == originalDigests)
         #expect(try store.resumable().isEmpty)
     }
 

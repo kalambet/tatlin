@@ -51,9 +51,17 @@ final class AppModel {
     /// Token bumped each time the user opens the speaker-naming window so SwiftUI
     /// `.onChange` fires even when called repeatedly.
     var speakerNamingToken: UUID?
-    /// Sessions whose audio is captured but whose pipeline hasn't reached output. Re-runnable
-    /// via `resume(_:)`. Refreshed on init and whenever a pipeline cycle finishes.
-    var resumableSessions: [Session] = []
+    private var recoverableSessions: [Session] = []
+
+    var unfinishedSessions: [Session] {
+        recoverableSessions.filter { session in
+            currentID != session.id && !processing.contains(where: { $0.id == session.id })
+        }
+    }
+
+    func canResume(_ session: Session) -> Bool {
+        capture == .idle && session.canResumeRecording && !finaliseAfterNaming.contains(session.id)
+    }
     struct NamingPrompt: Identifiable {
         let sessionID: String
         let date: Date
@@ -66,7 +74,7 @@ final class AppModel {
     private(set) var pendingNames: [NamingPrompt] = []
     private(set) var namingNotice: String?
     private(set) var captureStatus: SCStreamRecorder.Status = .recording
-    private var resumeAfterNaming: Set<String> = []
+    private var finaliseAfterNaming: Set<String> = []
 
     var isRecording: Bool { capture == .recording }
     /// True while a Start is in flight (engine spinning up). Blocks a re-entrant Start and
@@ -107,6 +115,7 @@ final class AppModel {
     private let store: SessionStore
     private var recorder: SCStreamRecorder?
     private var currentID: String?
+    private var captureAttempt: UUID?
     /// Power-management assertion held only while recording, so the Mac doesn't idle-sleep
     /// and silently kill mic capture. nil when not recording. See `preventSleepWhileRecording()`.
     private var sleepAssertion: NSObjectProtocol?
@@ -126,7 +135,11 @@ final class AppModel {
     }
 
     func refreshResumable() {
-        resumableSessions = (try? store.resumable()) ?? []
+        do {
+            recoverableSessions = try store.resumable()
+        } catch {
+            log.error("could not refresh unfinished sessions: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     // MARK: - Event picker (M3.1b)
@@ -200,13 +213,18 @@ final class AppModel {
     private func finishNaming(for id: String) {
         // Stop keeps currentID until its audio and session metadata have been finalized.
         guard currentID != id, !processing.contains(where: { $0.id == id }) else { return }
-        if let request = try? store.recordingName(for: id), request.state.waitsForCalendar { return }
-        reconcileName(for: id)
-        let resumeRequested = resumeAfterNaming.remove(id) != nil
-        if let session = try? store.load(id: id), session.completedStages.contains(.capture),
-           session.captureStatus == .finished || (resumeRequested && session.captureStatus == .interrupted),
-           !session.completedStages.contains(.output) {
-            enqueueProcessing(id, title: session.title)
+        do {
+            if try store.recordingName(for: id)?.state.waitsForCalendar == true { return }
+            let session = try store.load(id: id)
+            let finaliseRequested = finaliseAfterNaming.contains(id)
+            guard session.completedStages.contains(.capture),
+                  !session.completedStages.contains(.output),
+                  session.captureStatus == .finished || (finaliseRequested && session.captureStatus == .interrupted) else { return }
+            reconcileName(for: id)
+            finaliseAfterNaming.remove(id)
+            enqueueProcessing(id, title: (try? store.load(id: id).title) ?? session.title)
+        } catch {
+            lastResult = .failed(error.localizedDescription)
         }
     }
 
@@ -250,16 +268,24 @@ final class AppModel {
         }
     }
 
-    func resume(_ sessionID: String) {
-        guard capture == .idle else { return }
-        if let request = try? store.recordingName(for: sessionID), request.state.waitsForCalendar {
-            resumeAfterNaming.insert(sessionID)
-            presentName(for: sessionID)
-            return
+    func finalise(_ sessionID: String) {
+        guard unfinishedSessions.contains(where: { $0.id == sessionID }) else { return }
+        do {
+            finaliseAfterNaming.insert(sessionID)
+            if try store.recordingName(for: sessionID)?.state.waitsForCalendar == true {
+                presentName(for: sessionID)
+            } else {
+                finishNaming(for: sessionID)
+            }
+        } catch {
+            finaliseAfterNaming.remove(sessionID)
+            lastResult = .failed(error.localizedDescription)
         }
-        reconcileName(for: sessionID)
-        let title = (try? store.load(id: sessionID).title) ?? sessionID
-        enqueueProcessing(sessionID, title: title)
+    }
+
+    func resumeRecording(_ id: String) {
+        guard let session = unfinishedSessions.first(where: { $0.id == id }), canResume(session) else { return }
+        start(resuming: id)
     }
 
     // MARK: - Intent
@@ -274,7 +300,7 @@ final class AppModel {
 
     // MARK: - Capture
 
-    private func start() {
+    private func start(resuming previousID: String? = nil) {
         guard capture == .idle else { return }   // block a re-entrant Start (double-click race)
         capture = .starting                       // synchronous: also flips the glyph immediately
         captureStatus = .recording
@@ -296,33 +322,48 @@ final class AppModel {
                 // Start capturing IMMEDIATELY with a default title — resolving the calendar
                 // event shouldn't cost us the opening seconds of the meeting. Event metadata is
                 // attached just below, once capture is live (same pattern as the M3.1b picker).
-                let id = Session.makeID(for: now)
-                let session = Session(id: id, createdAt: now, title: Session.defaultTitle(for: now))
-                _ = try store.create(session)
+                let session: Session
+                if let previousID {
+                    session = try store.load(id: previousID)
+                } else {
+                    let proposed = Session.makeID(for: now)
+                    let id = FileManager.default.fileExists(atPath: store.directory(for: proposed).path)
+                        ? "\(proposed)-\(UUID().uuidString)" : proposed
+                    session = Session(id: id, createdAt: now, title: Session.defaultTitle(for: now))
+                    _ = try store.create(session)
+                }
+                let id = session.id
+                let attempt = UUID()
                 currentID = id
+                captureAttempt = attempt
 
                 let recorder = SCStreamRecorder(
                     audioSource: settings.audioSource,
                     autoStopOnQuiet: settings.autoStopOnQuiet,
                     onStatus: { [weak self] status in
                         Task { @MainActor [weak self] in
-                            guard let self, self.currentID == id, self.isRecording else { return }
+                            guard let self, self.captureAttempt == attempt, self.isRecording else { return }
                             self.captureStatus = status
                             if status == .quiet { self.notifyQuiet(autoStop: settings.autoStopOnQuiet) }
                         }
                     },
                     onQuietStop: { [weak self] in
-                        Task { @MainActor [weak self] in self?.completeCapture(id, error: nil) }
+                        Task { @MainActor [weak self] in self?.completeCapture(id, attempt: attempt, error: nil) }
                     },
                     onUnrecoverableFailure: { [weak self] error in
-                        Task { @MainActor [weak self] in self?.completeCapture(id, error: error) }
+                        Task { @MainActor [weak self] in self?.completeCapture(id, attempt: attempt, error: error) }
                     }
                 )
-                try await recorder.start(session: session, store: store)
+                if previousID != nil {
+                    try await recorder.resume(sessionID: id, store: store)
+                } else {
+                    try await recorder.start(session: session, store: store)
+                }
                 self.recorder = recorder
                 capture = .recording
                 preventSleepWhileRecording()
 
+                guard previousID == nil else { return }
                 let request = RecordingName(state: .lookingUp)
                 do {
                     try store.saveRecordingName(request, for: id)
@@ -330,27 +371,25 @@ final class AppModel {
                 } catch {
                     namingNotice = error.localizedDescription
                 }
-            } catch let error as CaptureError {
-                capture = .idle
-                currentID = nil
-                lastResult = .failed(Self.message(for: error))
             } catch {
                 capture = .idle
                 currentID = nil
-                lastResult = .failed(error.localizedDescription)
+                captureAttempt = nil
+                lastResult = .failed((error as? CaptureError).map(Self.message(for:)) ?? error.localizedDescription)
+                refreshResumable()
             }
         }
     }
 
     private func stop() {
-        guard capture == .recording, let id = currentID, let recorder else { return }
+        guard capture == .recording, let id = currentID, let attempt = captureAttempt, let recorder else { return }
         capture = .stopping
         Task {
             do {
                 try await recorder.stop()
-                completeCapture(id, error: nil)
+                completeCapture(id, attempt: attempt, error: nil)
             } catch {
-                completeCapture(id, error: error)
+                completeCapture(id, attempt: attempt, error: error)
             }
         }
     }
@@ -360,23 +399,25 @@ final class AppModel {
         Task { await recorder.keepRecording() }
     }
 
-    private func completeCapture(_ id: String, error: Error?) {
-        guard currentID == id, capture == .recording || capture == .stopping else { return }
+    private func completeCapture(_ id: String, attempt: UUID, error: Error?) {
+        guard captureAttempt == attempt, capture == .recording || capture == .stopping else { return }
         allowSleep()
         recorder = nil
         currentID = nil
+        captureAttempt = nil
         capture = .idle
         captureStatus = .recording
         if let error {
             refreshResumable()
             let message = (error as? CaptureError).map(Self.message(for:)) ?? error.localizedDescription
-            let saved = resumableSessions.contains(where: { $0.id == id })
-            let notice = saved ? "\(message) Use Resume to process the saved audio." : message
+            let saved = unfinishedSessions.contains(where: { $0.id == id })
+            let notice = saved ? "\(message) Find the saved recording under Sessions." : message
             lastResult = .failed(notice)
             notifyCaptureFailed(notice)
             refreshPendingNames()
         } else {
             finishNaming(for: id)
+            refreshResumable()
         }
     }
 
@@ -610,6 +651,8 @@ final class AppModel {
             return "Audio capture stopped and couldn’t reconnect."
         case .finalizationFailed(let underlying):
             return "Tatlin couldn’t verify the recording. \(underlying.localizedDescription)"
+        case .captureAlreadySaved:
+            return "This session already has saved audio. Open Sessions to continue."
         }
     }
 }
