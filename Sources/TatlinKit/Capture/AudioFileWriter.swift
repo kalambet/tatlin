@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreMedia
 import Foundation
@@ -57,6 +58,11 @@ public final class AudioFileWriter: @unchecked Sendable {
     /// embedded format description; resampling is NOT done here — keep 48 kHz
     /// originals and resample at ASR time (plan.md ADR-1).
     public func append(_ sampleBuffer: CMSampleBuffer, at frame: AVAudioFramePosition? = nil) throws {
+        _ = try append(sampleBuffer, at: frame, measure: false)
+    }
+
+    /// Returns nil for a discarded buffer, or whether the newly written samples were audible.
+    func append(_ sampleBuffer: CMSampleBuffer, at frame: AVAudioFramePosition?, measure: Bool) throws -> Bool? {
         // Derive the audio format from the sample buffer's format description.
         guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let streamFormat = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)
@@ -66,7 +72,7 @@ public final class AudioFileWriter: @unchecked Sendable {
             throw AudioWriterError.invalidSampleBuffer
         }
         let frameCount = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
-        guard frameCount > 0 else { return }
+        guard frameCount > 0 else { return nil }
 
         guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: bufferFormat, frameCapacity: frameCount) else {
             throw AudioWriterError.bufferAllocationFailed
@@ -83,7 +89,7 @@ public final class AudioFileWriter: @unchecked Sendable {
         )
         guard status == noErr else { throw AudioWriterError.invalidSampleBuffer }
 
-        try append(pcmBuffer, at: frame)
+        return try append(pcmBuffer, at: frame, measure: measure)
     }
 
     static func frameOffset(at time: CMTime, origin: CMTime, now: CMTime) throws -> AVAudioFramePosition {
@@ -96,12 +102,16 @@ public final class AudioFileWriter: @unchecked Sendable {
     }
 
     public func append(_ buffer: AVAudioPCMBuffer, at position: AVAudioFramePosition? = nil) throws {
+        _ = try append(buffer, at: position, measure: false)
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer, at position: AVAudioFramePosition?, measure: Bool) throws -> Bool? {
         guard let file = audioFile else { throw AudioWriterError.notOpen }
         let pcm = buffer.format == writeFormat ? buffer : try AudioResampler.resample(buffer, to: writeFormat)
-        guard let position else { return try file.write(from: pcm) }
         let end = file.framePosition
+        let position = position ?? end
         let count = Int64(pcm.frameLength)
-        guard position > end - count else { return }
+        guard count > 0, position > end - count else { return nil }
         if position > end {
             let silence = try Self.zeroBuffer(format: writeFormat)
             var remaining = position - end
@@ -112,7 +122,7 @@ public final class AudioFileWriter: @unchecked Sendable {
             }
         }
         let skip = max(0, end - position)
-        guard skip > 0 else { return try file.write(from: pcm) }
+        guard skip > 0 else { return try write(pcm, to: file, measure: measure) }
         let length = AVAudioFrameCount(count - skip)
         guard let tail = AVAudioPCMBuffer(pcmFormat: writeFormat, frameCapacity: length),
               let dest = tail.floatChannelData, let src = pcm.floatChannelData else {
@@ -120,7 +130,15 @@ public final class AudioFileWriter: @unchecked Sendable {
         }
         tail.frameLength = length
         dest[0].update(from: src[0] + Int(skip), count: Int(length))
-        try file.write(from: tail)
+        return try write(tail, to: file, measure: measure)
+    }
+
+    private func write(_ pcm: AVAudioPCMBuffer, to file: AVAudioFile, measure: Bool) throws -> Bool {
+        try file.write(from: pcm)
+        guard measure, let samples = pcm.floatChannelData else { return false }
+        var energy: Float = 0
+        vDSP_measqv(samples[0], 1, &energy, vDSP_Length(pcm.frameLength))
+        return energy >= 0.00001 // -50 dBFS RMS
     }
 
     private static func zeroBuffer(format: AVAudioFormat) throws -> AVAudioPCMBuffer {

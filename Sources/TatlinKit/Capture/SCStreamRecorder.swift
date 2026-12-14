@@ -17,19 +17,18 @@ public enum CaptureError: Error, Sendable {
     case noShareableDisplay
     /// The stream failed to start with an underlying error.
     case streamStartFailed(underlying: Error)
-    /// The stream stalled (no buffers received for the watchdog interval) and
-    /// could not be restarted.
     case audioWriteFailed(channel: String, reason: String)
     case noRecordedAudio
     case sessionInUse
-    case streamStalledUnrecoverable
+    case streamStalledUnrecoverable(detail: String?)
+    case finalizationFailed(underlying: Error)
 }
 
 // MARK: - Mutable bridge state
 
 /// Holds live writer references that `StreamBridge` writes to directly on the SCStream
-/// callback thread. Isolation is provided by the lock; the actor updates `writers` only
-/// between startCapture/stopCapture, when callbacks cannot be in flight.
+/// callback thread. The lock lets finalization detach the writers even if ScreenCaptureKit
+/// hasn't finished stopping. Late buffers fail the stream ID check.
 ///
 /// Using a dedicated reference type (rather than the actor itself) avoids having to hop
 /// CMSampleBuffer — which is not `sending` — across task boundaries.
@@ -112,14 +111,17 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
         default: return
         }
         guard CMSampleBufferGetNumSamples(sampleBuffer) > 0 else { return }
+        let receivedAt = ContinuousClock.now
+        var active: Bool?
         let result = writers.append(to: channel, stream: id) { writer in
             guard let clock = stream.synchronizationClock else { throw AudioFileWriter.AudioWriterError.invalidTimestamp }
             let hostTime = clock.convertTime(sampleBuffer.presentationTimeStamp, to: CMClock.hostTimeClock)
             let frame = try AudioFileWriter.frameOffset(at: hostTime, origin: origin, now: CMClock.hostTimeClock.time)
-            try writer.append(sampleBuffer, at: frame)
+            active = try writer.append(sampleBuffer, at: frame, measure: true)
         }
         switch result {
-        case .written: Task { await recorder.didWrite(channel, source: id) }
+        case .written:
+            if let active { Task { await recorder.didWrite(channel, at: receivedAt, active: active, source: id) } }
         case .failed(let error): Task { await recorder.writerFailed(error, source: id) }
         case .ignored: break
         }
@@ -128,7 +130,8 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
     // MARK: SCStreamDelegate
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Task { await recorder.streamDidStop(with: error, source: id) }
+        let stoppedAt = ContinuousClock.now
+        Task { await recorder.streamDidStop(with: error, at: stoppedAt, source: id) }
     }
 }
 
@@ -145,6 +148,12 @@ private final class StreamBridge: NSObject, SCStreamOutput, SCStreamDelegate, @u
 /// cross-thread audio writing under a lock.
 @available(macOS 15, *)
 public actor SCStreamRecorder {
+    public enum Status: Equatable, Sendable {
+        case recording
+        case reconnecting
+        case quiet
+    }
+
     // MARK: - Configuration
 
     /// Seconds without a buffer before the watchdog triggers a stream restart.
@@ -156,6 +165,10 @@ public actor SCStreamRecorder {
     /// Called once if capture stalls and can't be recovered after sustained retries, so the
     /// app can surface a failure instead of appearing to record forever.
     private let onUnrecoverableFailure: (@Sendable (CaptureError) -> Void)?
+    private let onStatus: (@Sendable (Status) -> Void)?
+    private let onQuietStop: (@Sendable () -> Void)?
+    private let audioSource: BatchPipeline.AudioSource
+    private let autoStopOnQuiet: Bool
 
     /// `log show --predicate 'subsystem == "dev.kalambet.tatlin" && category == "capture"'`
     private nonisolated let log = Logger(subsystem: "dev.kalambet.tatlin", category: "capture")
@@ -165,28 +178,27 @@ public actor SCStreamRecorder {
 
     private var stream: SCStream?
     private var bridge: StreamBridge?
+    private var acceptingStreamID: UUID?
     private let writers = WriterState()
 
     private var captureLease: CaptureLease?
+    private var captureID: UUID?
     private var sessionID: String?
     private var store: SessionStore?
 
     private var watchdogTask: Task<Void, Never>?
-    private var lastSystemBufferTime: Date = .distantPast
-    private var lastMicBufferTime: Date = .distantPast
-    /// Guards against overlapping restarts (the watchdog tick and the stream-stopped
-    /// delegate callback can both try to restart at once).
-    private var isRestarting = false
-    /// Consecutive failed restart attempts, reset on success. Crossing the max means we give
-    /// up — loudly, via `onUnrecoverableFailure`.
-    private var consecutiveRestartFailures = 0
-    private let maxConsecutiveRestartFailures = 10   // ≈ 2–3 min of retrying at the watchdog cadence
+    private var health: CaptureHealth?
+    private var status: Status = .recording
+    private var firstStreamError: String?
+    private var restartTask: Task<Void, Never>?
+    private var nextRetry: ContinuousClock.Instant = .now
+    private var restartFailures = 0
 
     /// Pending debounced restart after an audio route change.
     private var routeSettleTask: Task<Void, Never>?
     private var routeListenerBlock: AudioObjectPropertyListenerBlock?
 
-    private var stopping: Task<Void, Error>?
+    private var result: Result<Void, CaptureError>?
     private var isRecording = false
 
     // MARK: - Init
@@ -194,10 +206,18 @@ public actor SCStreamRecorder {
     public init(
         watchdogInterval: TimeInterval = 15,
         microphoneDeviceID: String? = nil,
+        audioSource: BatchPipeline.AudioSource = .merged,
+        autoStopOnQuiet: Bool = false,
+        onStatus: (@Sendable (Status) -> Void)? = nil,
+        onQuietStop: (@Sendable () -> Void)? = nil,
         onUnrecoverableFailure: (@Sendable (CaptureError) -> Void)? = nil
     ) {
         self.watchdogInterval = watchdogInterval
         self.microphoneDeviceID = microphoneDeviceID
+        self.audioSource = audioSource
+        self.autoStopOnQuiet = autoStopOnQuiet
+        self.onStatus = onStatus
+        self.onQuietStop = onQuietStop
         self.onUnrecoverableFailure = onUnrecoverableFailure
     }
 
@@ -208,16 +228,31 @@ public actor SCStreamRecorder {
     /// Creates `raw-system.wav` and `raw-mic.wav` immediately so partial recordings
     /// survive a crash. Resolves the main display via `SCShareableContent`.
     public func start(session: Session, store: SessionStore) async throws {
-        guard captureLease == nil, stopping == nil else { throw CaptureError.sessionInUse }
+        guard captureLease == nil else { throw CaptureError.sessionInUse }
 
         guard let lease = try CaptureLease(directory: store.directory(for: session.id)) else { throw CaptureError.sessionInUse }
         captureLease = lease
-        defer { if !isRecording, captureLease === lease { writers.close(); captureLease = nil } }
+        defer {
+            if !isRecording, captureLease === lease {
+                writers.activate(nil)
+                writers.close()
+                acceptingStreamID = nil
+                bridge = nil
+                captureLease = nil
+                captureID = nil
+                sessionID = nil
+                self.store = nil
+            }
+        }
         var active = try store.load(id: session.id)
         active.captureStatus = .recording
         try store.write(active)
-        isRestarting = false
-        consecutiveRestartFailures = 0
+        restartFailures = 0
+        firstStreamError = nil
+        captureID = UUID()
+        result = nil
+        status = .recording
+        nextRetry = .now
         self.sessionID = session.id
         self.store = store
 
@@ -233,6 +268,7 @@ public actor SCStreamRecorder {
         let bridge = StreamBridge(recorder: self, writers: writers, origin: CMClock.hostTimeClock.time)
         self.bridge = bridge
         writers.activate(bridge.id)
+        acceptingStreamID = bridge.id
 
         let stream = try await buildStream(delegate: bridge)
 
@@ -240,9 +276,7 @@ public actor SCStreamRecorder {
             // Register a (discarded) screen output as well: the config carries a minimal
             // video track, and with no `.screen` consumer SCStream floods the log with
             // "stream output NOT found. Dropping frame" for every frame.
-            try stream.addStreamOutput(bridge, type: .screen, sampleHandlerQueue: nil)
-            try stream.addStreamOutput(bridge, type: .audio, sampleHandlerQueue: nil)
-            try stream.addStreamOutput(bridge, type: .microphone, sampleHandlerQueue: nil)
+            try Self.addOutputs(to: stream, bridge: bridge)
             try await stream.startCapture()
         } catch {
             throw CaptureError.streamStartFailed(underlying: error)
@@ -251,12 +285,12 @@ public actor SCStreamRecorder {
         self.stream = stream
         isRecording = true
         if let failure = writers.writeFailure {
-            try? await stop()
+            try finalize(reason: failure).get()
             throw failure
         }
 
-        lastSystemBufferTime = Date()
-        lastMicBufferTime = Date()
+        health = CaptureHealth(startedAt: .now, deliveryTimeout: .seconds(watchdogInterval),
+                               autoStop: autoStopOnQuiet, audioSource: audioSource)
         startWatchdog()
         startRouteListener()
         log.notice("capture started: session=\(session.id, privacy: .public)")
@@ -264,56 +298,90 @@ public actor SCStreamRecorder {
 
     /// Stop recording, flush WAVs, and mark the capture stage complete in `session.json`.
     public func stop() async throws {
-        if let stopping { return try await stopping.value }
-        guard isRecording else { return }
-        isRecording = false
-        let task = Task { try await finishStopping() }
-        stopping = task
-        defer { stopping = nil }
-        try await task.value
+        if isRecording { try finalize(reason: nil).get() }
+        else { try result?.get() }
     }
 
-    private func finishStopping() async throws {
-        log.notice("capture stopping")
+    public func keepRecording() {
+        guard isRecording, status == .quiet else { return }
+        health?.keepRecording(at: .now)
+        setStatus(.recording)
+    }
 
+    /// Close and check the WAVs while the session lease is still held. Retiring the stream
+    /// generation fences off late callbacks. ScreenCaptureKit teardown can finish on its own.
+    @discardableResult
+    private func finalize(reason: CaptureError?) -> Result<Void, CaptureError> {
+        if let result { return result }
+        log.notice("capture stopping")
+        isRecording = false
         stopRouteListener()
         watchdogTask?.cancel()
         watchdogTask = nil
-
-        if let stream {
-            try? await stream.stopCapture()
-            self.stream = nil
-        }
+        restartTask?.cancel()
+        restartTask = nil
+        acceptingStreamID = nil
+        writers.activate(nil)
+        let retiredStream = stream
+        let retiredBridge = bridge
+        stream = nil
         bridge = nil
+        if let retiredStream {
+            Task { await stopRetiredStream(retiredStream, retaining: retiredBridge) }
+        }
 
-        // Finalize writers after stopCapture returns (no more callbacks in flight).
-        let failure = writers.close()
-
-        defer { captureLease = nil; sessionID = nil; store = nil }
-        if let id = sessionID, let store {
-            let usable = try store.finishCapture(id: id, interrupted: failure != nil)
+        let failure = writers.close() ?? reason
+        let outcome = Result<Void, CaptureError>(catching: { () throws(CaptureError) in
+            guard let id = sessionID, let store else { return }
+            let usable: Bool
+            do {
+                usable = try store.finishCapture(id: id, interrupted: failure != nil)
+            } catch {
+                log.error("could not finalize session: \(error.localizedDescription, privacy: .public)")
+                throw .finalizationFailed(underlying: error)
+            }
             if let failure { throw failure }
-            guard usable else { throw CaptureError.noRecordedAudio }
+            guard usable else { throw .noRecordedAudio }
+        })
+        result = outcome
+        captureLease = nil
+        captureID = nil
+        sessionID = nil
+        store = nil
+        return outcome
+    }
+
+    private func stopRetiredStream(_ stream: SCStream, retaining bridge: StreamBridge?) async {
+        try? await stream.stopCapture()
+        withExtendedLifetime(bridge) {}
+    }
+
+    func writerFailed(_ error: CaptureError, source: UUID) {
+        guard acceptingStreamID == source, isRecording else { return }
+        finishAutomatically(reason: error)
+    }
+
+    func didWrite(_ channel: WriterState.Channel, at time: ContinuousClock.Instant, active: Bool, source: UUID) {
+        guard acceptingStreamID == source, isRecording else { return }
+        health?.receive(channel, at: time, active: active)
+        if let health, health.lossBegan == nil {
+            firstStreamError = nil
+            restartFailures = 0
+            if !health.warned { setStatus(.recording) }
         }
     }
 
-    func writerFailed(_ error: CaptureError, source: UUID) async {
-        guard bridge?.id == source, isRecording else { return }
-        do { try await stop() } catch { /* stop finalized the partial recording */ }
-        onUnrecoverableFailure?(error)
-    }
-
-    func didWrite(_ channel: WriterState.Channel, source: UUID) {
-        guard bridge?.id == source, isRecording else { return }
-        switch channel {
-        case .system: lastSystemBufferTime = Date()
-        case .microphone: lastMicBufferTime = Date()
-        }
-    }
-
-    func streamDidStop(with error: Error, source: UUID) async {
-        guard bridge?.id == source, isRecording else { return }
-        await attemptRestart(reason: "stream stopped: \(error)")
+    func streamDidStop(with error: Error, at time: ContinuousClock.Instant, source: UUID) {
+        guard acceptingStreamID == source, isRecording else { return }
+        let underlying = error as NSError
+        let detail = "\(underlying.domain) (\(underlying.code)): \(underlying.localizedDescription)"
+        firstStreamError = firstStreamError ?? detail
+        log.error("stream stopped: \(detail, privacy: .public)")
+        health?.loseCapture(at: time)
+        setStatus(.reconnecting)
+        acceptingStreamID = nil
+        writers.activate(nil)
+        requestRestart(reason: "stream stopped")
     }
 
     // MARK: - Private helpers
@@ -323,8 +391,10 @@ public actor SCStreamRecorder {
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        } catch {
+        } catch let error as SCStreamError where error.code == .userDeclined {
             throw CaptureError.screenCapturePermissionDenied
+        } catch {
+            throw CaptureError.streamStartFailed(underlying: error)
         }
         guard let display = content.displays.first else {
             throw CaptureError.noShareableDisplay
@@ -352,102 +422,109 @@ public actor SCStreamRecorder {
         return SCStream(filter: filter, configuration: config, delegate: delegate)
     }
 
+    private static func addOutputs(to stream: SCStream, bridge: StreamBridge) throws {
+        try stream.addStreamOutput(bridge, type: .screen, sampleHandlerQueue: nil)
+        try stream.addStreamOutput(bridge, type: .audio, sampleHandlerQueue: nil)
+        try stream.addStreamOutput(bridge, type: .microphone, sampleHandlerQueue: nil)
+    }
+
     // MARK: - Watchdog
 
     private func startWatchdog() {
-        watchdogTask?.cancel()
-        watchdogTask = Task {
+        watchdogTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(watchdogInterval))
-                guard !Task.isCancelled else { break }
-                await checkWatchdog()
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                await self?.checkWatchdog()
             }
         }
     }
 
-    private func checkWatchdog() async {
-        guard isRecording, !isRestarting else { return }
-        let now = Date()
-        let systemStalled = now.timeIntervalSince(lastSystemBufferTime) > watchdogInterval
-        let micStalled = now.timeIntervalSince(lastMicBufferTime) > watchdogInterval
-        // Restart only when BOTH channels go silent. A healthy stream always delivers mic
-        // buffers (silence included), so a quiet *remote* (system) channel on its own is
-        // normal — late arrivals and pre-call lulls must not trip the watchdog.
-        if systemStalled && micStalled {
-            await attemptRestart(reason: "no audio buffers for >\(Int(watchdogInterval))s")
+    private func checkWatchdog() {
+        guard isRecording else { return }
+        if let failure = writers.writeFailure {
+            finishAutomatically(reason: failure)
+            return
+        }
+        switch health?.check(at: .now) {
+        case .reconnect:
+            setStatus(.reconnecting)
+            requestRestart(reason: "no current audio buffers")
+        case .interrupted:
+            finishAutomatically(reason: .streamStalledUnrecoverable(detail: firstStreamError))
+        case .remind:
+            setStatus(.quiet)
+        case .stopForQuiet:
+            finishAutomatically(reason: nil)
+        case nil:
+            break
         }
     }
 
-    /// Rebuild the SCStream after a stall or a stream-stopped delegate callback.
-    ///
-    /// Hard-won correctness points:
-    /// - **Don't touch the writers.** They append to the same files across restarts; a new
-    ///   stream on the same bridge keeps writing where we left off. Closing/reopening risked
-    ///   truncating the partial recording.
-    /// - **Back off before `startCapture`.** Tearing a stream down and immediately starting a
-    ///   new one throws `-3818 "Stream failed to start audio"` — the audio unit hasn't been
-    ///   released yet, especially with Bluetooth I/O (AirPods) renegotiating.
-    /// - **Never give up silently.** After sustained failure, fire `onUnrecoverableFailure`
-    ///   so the app shows it instead of leaving the menu saying "Recording…".
-    private func attemptRestart(reason: String) async {
-        guard isRecording, !isRestarting, let lease = captureLease else { return }
-        isRestarting = true
-        defer { if captureLease === lease { isRestarting = false } }
+    private func setStatus(_ status: Status) {
+        guard self.status != status else { return }
+        self.status = status
+        onStatus?(status)
+    }
 
-        // The old stream may already be stopped (delegate path) — ignore the resulting
-        // -3808 "already stopped" error.
+    private func finishAutomatically(reason: CaptureError?) {
+        switch finalize(reason: reason) {
+        case .success: onQuietStop?()
+        case .failure(let error): onUnrecoverableFailure?(error)
+        }
+    }
+
+    private func requestRestart(reason: String, routeChanged: Bool = false) {
+        guard restartTask == nil, let captureID else { return }
+        guard (routeChanged && health?.lossBegan == nil) || ContinuousClock.now >= nextRetry else { return }
+        nextRetry = ContinuousClock.now.advanced(by: .seconds(watchdogInterval))
+        restartTask = Task {
+            await attemptRestart(reason: reason, captureID: captureID)
+        }
+    }
+
+    /// Keep the WAVs and the original clock across stream replacements. The watchdog runs
+    /// independently because enumeration, stop and start are all framework calls that may hang.
+    private func attemptRestart(reason: String, captureID: UUID) async {
+        guard self.captureID == captureID else { return }
+        defer { if self.captureID == captureID { restartTask = nil } }
+        guard isRecording, let origin = bridge?.origin else { return }
+        if health?.lossBegan == nil { health?.loseCapture(at: .now) }
+        setStatus(.reconnecting)
+        acceptingStreamID = nil
+        writers.activate(nil)
+        bridge = nil
         if let old = stream {
             stream = nil
             try? await old.stopCapture()
         }
 
-        guard isRecording, captureLease === lease else { return }
-        // Let the audio unit settle before restarting; grow the wait as failures accrue.
-        let backoff = min(0.5 * Double(consecutiveRestartFailures + 1), 3.0)
+        // Bluetooth audio units can need time to release the old route.
+        let backoff = min(0.5 * Double(restartFailures + 1), 3.0)
         log.notice("restart: \(reason, privacy: .public) — backoff \(backoff, format: .fixed(precision: 1))s")
-        try? await Task.sleep(for: .seconds(backoff))
-        guard isRecording, captureLease === lease else { return }
+        do { try await Task.sleep(for: .seconds(backoff)) } catch { return }
+        guard isRecording, self.captureID == captureID else { return }
 
+        let replacement = StreamBridge(recorder: self, writers: writers, origin: origin)
+        bridge = replacement
         do {
-            guard let origin = bridge?.origin else { return }
-            let bridge = StreamBridge(recorder: self, writers: writers, origin: origin)
-            let newStream = try await buildStream(delegate: bridge)
-            guard isRecording, captureLease === lease else { return }
-            self.bridge = bridge
-            writers.activate(bridge.id)
-            try newStream.addStreamOutput(bridge, type: .screen, sampleHandlerQueue: nil)
-            try newStream.addStreamOutput(bridge, type: .audio, sampleHandlerQueue: nil)
-            try newStream.addStreamOutput(bridge, type: .microphone, sampleHandlerQueue: nil)
+            let newStream = try await buildStream(delegate: replacement)
+            guard isRecording, self.captureID == captureID else { return }
+            try Self.addOutputs(to: newStream, bridge: replacement)
+            writers.activate(replacement.id)
+            acceptingStreamID = replacement.id
+            stream = newStream
             try await newStream.startCapture()
-            guard isRecording, captureLease === lease else {
+            guard isRecording, self.captureID == captureID else {
                 try? await newStream.stopCapture()
                 return
             }
-            stream = newStream
-            lastSystemBufferTime = Date()
-            lastMicBufferTime = Date()
-            consecutiveRestartFailures = 0
-            log.notice("restart succeeded")
+            log.notice("replacement stream started; waiting for audio")
         } catch {
-            guard isRecording, captureLease === lease else { return }
-            consecutiveRestartFailures += 1
-            log.error("restart failed (\(self.consecutiveRestartFailures)/\(self.maxConsecutiveRestartFailures)): \(error.localizedDescription, privacy: .public)")
-            guard consecutiveRestartFailures < maxConsecutiveRestartFailures else {
-                // Out of road: stop cleanly, finalize the partial WAVs so they survive, and
-                // tell the app. The session stays resumable from whatever we captured.
-                isRecording = false
-                log.error("capture unrecoverable — surfacing failure")
-                stopRouteListener()
-                watchdogTask?.cancel()
-                watchdogTask = nil
-                writers.close()
-                bridge = nil
-                if let sessionID, let store { _ = try? store.finishCapture(id: sessionID, interrupted: true) }
-                captureLease = nil
-                onUnrecoverableFailure?(.streamStalledUnrecoverable)
-                return
-            }
-            // Otherwise the next watchdog tick retries with a longer backoff.
+            guard isRecording, self.captureID == captureID else { return }
+            acceptingStreamID = nil
+            writers.activate(nil)
+            restartFailures += 1
+            log.error("restart failed (attempt \(self.restartFailures)): \(String(reflecting: error), privacy: .public)")
         }
     }
 
@@ -507,7 +584,7 @@ public actor SCStreamRecorder {
         routeSettleTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { return }
-            await self?.attemptRestart(reason: "audio route changed")
+            await self?.requestRestart(reason: "audio route changed", routeChanged: true)
         }
     }
 }

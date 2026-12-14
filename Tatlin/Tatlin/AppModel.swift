@@ -65,6 +65,8 @@ final class AppModel {
     private(set) var namingToken: UUID?
     private(set) var pendingNames: [NamingPrompt] = []
     private(set) var namingNotice: String?
+    private(set) var captureStatus: SCStreamRecorder.Status = .recording
+    private var resumeAfterNaming: Set<String> = []
 
     var isRecording: Bool { capture == .recording }
     /// True while a Start is in flight (engine spinning up). Blocks a re-entrant Start and
@@ -75,7 +77,12 @@ final class AppModel {
     var menuStatusText: String {
         switch capture {
         case .starting: return "Starting recording…"
-        case .recording: return "Recording"
+        case .recording:
+            switch captureStatus {
+            case .recording: return "Recording"
+            case .reconnecting: return "Reconnecting…"
+            case .quiet: return "No recent audio activity"
+            }
         case .stopping: return "Stopping recording…"
         case .idle:
             switch lastResult {
@@ -195,7 +202,9 @@ final class AppModel {
         guard currentID != id, !processing.contains(where: { $0.id == id }) else { return }
         if let request = try? store.recordingName(for: id), request.state.waitsForCalendar { return }
         reconcileName(for: id)
-        if let session = try? store.load(id: id), session.captureStatus == .finished,
+        let resumeRequested = resumeAfterNaming.remove(id) != nil
+        if let session = try? store.load(id: id), session.completedStages.contains(.capture),
+           session.captureStatus == .finished || (resumeRequested && session.captureStatus == .interrupted),
            !session.completedStages.contains(.output) {
             enqueueProcessing(id, title: session.title)
         }
@@ -244,6 +253,7 @@ final class AppModel {
     func resume(_ sessionID: String) {
         guard capture == .idle else { return }
         if let request = try? store.recordingName(for: sessionID), request.state.waitsForCalendar {
+            resumeAfterNaming.insert(sessionID)
             presentName(for: sessionID)
             return
         }
@@ -267,8 +277,9 @@ final class AppModel {
     private func start() {
         guard capture == .idle else { return }   // block a re-entrant Start (double-click race)
         capture = .starting                       // synchronous: also flips the glyph immediately
+        captureStatus = .recording
         lastResult = .none
-        Task {
+        Task { [self] in
             do {
                 let free = try RecordingStorage(store: store).availableBytes()
                 if RecordingStorage.isLowSpace(free) {
@@ -290,18 +301,23 @@ final class AppModel {
                 _ = try store.create(session)
                 currentID = id
 
-                let recorder = SCStreamRecorder(onUnrecoverableFailure: { [weak self] error in
-                    Task { @MainActor in
-                        guard let self, self.currentID == id, self.isRecording else { return }
-                        self.allowSleep()
-                        self.recorder = nil
-                        self.currentID = nil
-                        self.capture = .idle
-                        self.lastResult = .failed(Self.message(for: error))
-                        self.notifyCaptureFailed(error)
-                        self.refreshResumable()
+                let recorder = SCStreamRecorder(
+                    audioSource: settings.audioSource,
+                    autoStopOnQuiet: settings.autoStopOnQuiet,
+                    onStatus: { [weak self] status in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.currentID == id, self.isRecording else { return }
+                            self.captureStatus = status
+                            if status == .quiet { self.notifyQuiet(autoStop: settings.autoStopOnQuiet) }
+                        }
+                    },
+                    onQuietStop: { [weak self] in
+                        Task { @MainActor [weak self] in self?.completeCapture(id, error: nil) }
+                    },
+                    onUnrecoverableFailure: { [weak self] error in
+                        Task { @MainActor [weak self] in self?.completeCapture(id, error: error) }
                     }
-                })
+                )
                 try await recorder.start(session: session, store: store)
                 self.recorder = recorder
                 capture = .recording
@@ -327,31 +343,46 @@ final class AppModel {
     }
 
     private func stop() {
-        guard capture == .recording else { return }
+        guard capture == .recording, let id = currentID, let recorder else { return }
         capture = .stopping
         Task {
-            allowSleep()  // recording is ending — let the system idle-sleep normally again
-            let id = currentID
             do {
-                try await recorder?.stop()
+                try await recorder.stop()
+                completeCapture(id, error: nil)
             } catch {
-                recorder = nil
-                currentID = nil
-                capture = .idle
-                lastResult = .failed((error as? CaptureError).map(Self.message(for:)) ?? error.localizedDescription)
-                refreshResumable()
-                return
+                completeCapture(id, error: error)
             }
-            recorder = nil
-            currentID = nil
-            capture = .idle                  // ready to record again immediately
-            if let id { finishNaming(for: id) }
+        }
+    }
+
+    func keepRecording() {
+        guard let recorder, isRecording, captureStatus == .quiet else { return }
+        Task { await recorder.keepRecording() }
+    }
+
+    private func completeCapture(_ id: String, error: Error?) {
+        guard currentID == id, capture == .recording || capture == .stopping else { return }
+        allowSleep()
+        recorder = nil
+        currentID = nil
+        capture = .idle
+        captureStatus = .recording
+        if let error {
+            refreshResumable()
+            let message = (error as? CaptureError).map(Self.message(for:)) ?? error.localizedDescription
+            let saved = resumableSessions.contains(where: { $0.id == id })
+            let notice = saved ? "\(message) Use Resume to process the saved audio." : message
+            lastResult = .failed(notice)
+            notifyCaptureFailed(notice)
+            refreshPendingNames()
+        } else {
+            finishNaming(for: id)
         }
     }
 
     func drainForTermination() async {
         while isStarting { try? await Task.sleep(for: .milliseconds(50)) }
-        // A normal Stop may already be awaiting ScreenCaptureKit.
+        // Let an in-flight Stop finish saving its audio first.
         while capture == .stopping { try? await Task.sleep(for: .milliseconds(30)) }
         if let recorder {
             do { try await recorder.stop() } catch { log.error("Quit: \(error.localizedDescription)") }
@@ -536,14 +567,25 @@ final class AppModel {
         UNUserNotificationCenter.current().add(request)
     }
 
-    private func notifyCaptureFailed(_ error: CaptureError) {
+    private func notifyCaptureFailed(_ message: String) {
         let content = UNMutableNotificationContent()
         content.title = "Tatlin — recording interrupted"
-        content.body = Self.message(for: error)
+        content.body = message
         let request = UNNotificationRequest(
             identifier: UUID().uuidString, content: content, trigger: nil
         )
         UNUserNotificationCenter.current().add(request)
+    }
+
+    private func notifyQuiet(autoStop: Bool) {
+        let content = UNMutableNotificationContent()
+        content.title = "Tatlin — recording is quiet"
+        content.body = autoStop
+            ? "Tatlin will stop in two minutes if it stays quiet. Open Tatlin and choose Keep Recording to continue."
+            : "No audio activity for five minutes. Stop recording if the meeting has ended."
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        )
     }
 
     static func message(for error: CaptureError) -> String {
@@ -565,7 +607,9 @@ final class AppModel {
         case .streamStartFailed(let underlying):
             return "Couldn't start capture: \(underlying.localizedDescription)"
         case .streamStalledUnrecoverable:
-            return "Capture stalled and couldn't recover."
+            return "Audio capture stopped and couldn’t reconnect."
+        case .finalizationFailed(let underlying):
+            return "Tatlin couldn’t verify the recording. \(underlying.localizedDescription)"
         }
     }
 }
@@ -573,7 +617,9 @@ final class AppModel {
 /// Snapshot of user settings translated into pipeline types. Single source of truth read by
 /// `runPipeline`, mirroring the `@AppStorage` keys written by `SettingsView`.
 struct AppSettings {
+    static let autoStopOnQuietKey = "autoStopOnQuiet"
     var audioSource: BatchPipeline.AudioSource
+    var autoStopOnQuiet: Bool
     var outputLanguage: SummaryPrompt.OutputLanguage
     var ownerName: String
     /// Resolved skip-list: the user's custom entries when non-empty, else `defaultSkipList`.
@@ -618,6 +664,7 @@ struct AppSettings {
         // display-only and can't be written to.
         return AppSettings(
             audioSource: source,
+            autoStopOnQuiet: defaults.bool(forKey: autoStopOnQuietKey),
             outputLanguage: language,
             ownerName: owner.isEmpty ? "You" : owner,
             calendarSkipList: skipList,

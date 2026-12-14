@@ -28,6 +28,10 @@ struct MenuContentView: View {
         .disabled(model.capture == .stopping || model.isStarting || (!catalog.isReady && !model.isRecording))   // recording stays available even while a prior session processes
         .keyboardShortcut("r")
 
+        if model.isRecording, model.captureStatus == .quiet {
+            Button("Keep Recording") { model.keepRecording() }
+        }
+
         if !catalog.isReady {
             Label("Model downloads required", systemImage: "exclamationmark.triangle.fill")
             Button("Open Models…") {
