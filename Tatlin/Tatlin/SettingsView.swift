@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage("settingsPane") private var pane: SettingsPane = .general
     @AppStorage("vaultPath") private var vaultPath = ""
     @AppStorage("audioSource") private var audioSource = "merged"
+    @AppStorage(AppSettings.autoStopOnQuietKey) private var autoStopOnQuiet = false
     @AppStorage("outputLanguage") private var outputLanguage = "match"
     @AppStorage("spokenLanguage") private var spokenLanguage = "auto"
     @AppStorage("ownerName") private var ownerName = "You"
@@ -90,6 +91,8 @@ struct SettingsView: View {
                     Text("System only (advanced)").tag("system")
                 }
                 .pickerStyle(.radioGroup)
+                Toggle("Stop recording after prolonged quiet", isOn: $autoStopOnQuiet)
+                    .help("Tatlin reminds you after five quiet minutes, then waits two more minutes before stopping. Keep Recording resets the timer.")
                 Picker("Spoken language", selection: $spokenLanguage) {
                     Text("Auto-detect").tag("auto")
                     Text("English").tag("english")

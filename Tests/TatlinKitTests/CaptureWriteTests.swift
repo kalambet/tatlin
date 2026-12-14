@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import TatlinKit
@@ -29,6 +30,25 @@ func captureWriteFailure() throws {
         }
         #expect(writers.close() != nil)
     }
+}
+
+@Test("PCM activity counts new samples after timeline padding and overlap trimming")
+func measuredSourceSamples() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+    let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+    pcm.frameLength = 480
+    let samples = try #require(pcm.floatChannelData)[0]
+    samples.update(repeating: 0.02, count: 480)
+    let writer = AudioFileWriter(url: url)
+    try writer.open()
+    #expect(try writer.append(pcm, at: 48_000, measure: true) == true)
+    #expect(try writer.append(pcm, at: 48_000, measure: true) == nil)
+    samples.advanced(by: 240).update(repeating: 0.001, count: 240)
+    #expect(try writer.append(pcm, at: 48_240, measure: true) == false)
+    writer.close()
+    #expect(try AVAudioFile(forReading: url).length == 48_720)
 }
 
 @Test("retired stream callbacks cannot write to the replacement stream")

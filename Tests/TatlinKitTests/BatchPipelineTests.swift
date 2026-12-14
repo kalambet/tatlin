@@ -129,6 +129,49 @@ struct BatchPipelineTests {
                 "legacy transcript.json should not be written in .merged mode")
     }
 
+    @Test("An interrupted recording resumes after a calendar choice and exports both channels")
+    func interruptedCaptureResumesAndExports() async throws {
+        let (store, id, root) = try makeSession()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var session = try store.load(id: id)
+        session.captureStatus = .recording
+        session.completedStages = []
+        try store.write(session)
+        let event = EventSnapshot(title: "Recovered meeting", attendees: [])
+        var name = RecordingName(state: .chooseEvent([event, .init(title: "Other meeting", attendees: [])],
+                                                     unavailable: []))
+        try store.saveRecordingName(name, for: id)
+
+        #expect(try store.finishCapture(id: id, interrupted: true))
+        let recovered = try #require(store.resumable().first)
+        #expect(recovered.id == id)
+        #expect(recovered.captureStatus == .interrupted)
+        #expect(recovered.completedStages == [.capture])
+        for file in [recovered.systemAudioFile, recovered.micAudioFile] {
+            let url = store.artifactURL(for: id, named: file)
+            #expect(try AVAudioFile(forReading: url).length == 384_000)
+        }
+
+        let pipeline = pipeline(store, audioSource: .merged)
+        await #expect(throws: RecordingNameError.self) {
+            try await pipeline.run(sessionID: id, fromStage: .output)
+        }
+        name.state = .decided(title: event.title, event: event)
+        try store.saveRecordingName(name, for: id)
+        let output = try await pipeline.run(sessionID: id, fromStage: .output)
+        let note = try String(contentsOf: output, encoding: .utf8)
+        #expect(note.contains("# Recovered meeting"))
+        #expect(note.contains("## Transcript"))
+        for file in ["transcript-system.json", "transcript-mic.json"] {
+            let transcript = try Data(contentsOf: store.artifactURL(for: id, named: file))
+            #expect(!transcript.isEmpty)
+        }
+        let receipt = try #require(store.load(id: id).lastExport)
+        #expect(receipt.url == output)
+        #expect(receipt.sha256 == (try FileDigest.sha256(at: output)))
+        #expect(try store.resumable().isEmpty)
+    }
+
     @Test("silent channels preserve the other transcript and explain its coverage")
     func mergedSilence() async throws {
         for quiet in [Set(["mic"]), Set(["system"]), Set(["mic", "system"])] {
