@@ -26,7 +26,9 @@ public struct RecordingStorage: Sendable {
     }
 
     private func audioFiles(_ session: Session, in dir: URL) throws -> [URL] {
-        let names = [session.micAudioFile, session.systemAudioFile, "raw-mic.wav", "raw-system.wav"]
+        let captureParts = (session.captureParts ?? []).flatMap { [$0.system, $0.mic] }
+        let names = ([session.micAudioFile, session.systemAudioFile, "raw-mic.wav", "raw-system.wav"]
+            + captureParts + (session.retainedCaptureFiles ?? []))
             .filter { $0 == ($0 as NSString).lastPathComponent && $0.lowercased().hasSuffix(".wav") }
         var allowed = Set(names)
         for name in names {

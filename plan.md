@@ -1,5 +1,23 @@
 # Tatlin implementation plan
 
+## Resume or finalise unfinished sessions · 14 December 2026
+
+**Approved.** Add **Sessions → [recording title and start time] → Resume / Finalise** for sessions with saved audio that still need attention. Today’s **Resume** processes the audio already saved. That action becomes **Finalise**, and **Resume** continues capturing into the same session.
+
+| Action | Behaviour |
+|---|---|
+| **Resume** | Start recording immediately on an interrupted session. Keep its title, original start time and calendar choice. Add new audio after the saved audio on both tracks and skip the time spent between recordings. **Stop Recording** then processes and exports one note for the whole session. |
+| **Finalise** | Process and export the saved audio as it stands. If Calendar still needs a choice, open the picker and continue automatically once the user chooses. Preserve the recorded end time if known. This is also the retry action for an earlier processing or export failure. |
+
+List the newest unfinished sessions first. Exclude active, queued, processing, empty and exported sessions. Keep **Resume** available only for interrupted captures while the recorder is idle. If capture already stopped normally or the note was written and only export bookkeeping failed, offer **Finalise**. Update the interruption message to point to **Sessions**.
+
+The current WAV writer replaces an existing file when it opens that path for writing. A disposable macOS test confirmed that writing 240 frames after reopening a 480-frame file left 240 frames total. Record the continuation to a fresh pair of WAVs and keep the original pair available until the new pair is committed. [WAV writer](Sources/TatlinKit/Capture/AudioFileWriter.swift) · [Session recovery](Sources/TatlinKit/Session/SessionStore.swift) · [Current menu](Tatlin/Tatlin/MenuContentView.swift)
+
+- [x] Use the session’s existing lock to prevent capture and export for the same session at the same time. Give each recording attempt its own ID so delayed callbacks from an earlier attempt cannot affect a resumed recording. Keep both tracks on one timeline by starting the new audio at the longer saved track’s end and padding the shorter track to that boundary. Combine the audio in bounded chunks and publish both new paths in one session update. Recover staged audio after a crash without appending it twice. If capture fails to start or joining fails, keep the saved audio available for retry. Include retained audio in existing storage management.
+- [x] Reuse the current processing, calendar naming and export flow for **Finalise**. Keep the requested action through a calendar choice and validate the session again before processing. Allow a fresh recording while another session is being exported.
+- [x] Verify that Finalise preserves both track checksums, and that Resume joins both tracks at the correct frame even after a long pause or multiple interruptions. The fixtures cover a missing original mic track, unequal tracks, an unfinalised WAV header, a failed join, competing capture and export, a calendar choice and one retryable Markdown export. The package suite, synthetic replay and arm64 Release build passed.
+- [ ] Exercise the menu on a signed app with live capture. Check repeated clicks, a failed device start and starting another session while Finalise is running.
+
 ## Unattended recording and capture recovery · 14 December 2026
 
 **Approved.** Preserve any audio Tatlin has saved, return to a usable menu after capture fails, and make it easier to notice a recording left running after a meeting. Keep manual Stop as the normal way to end a recording. See the [14 December incident](research.md#unattended-recording-incident--14-december-2026).

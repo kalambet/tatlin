@@ -34,22 +34,13 @@ public final class AudioFileWriter: @unchecked Sendable {
         self.fileURL = url
     }
 
-    /// Open (or re-open after a stream restart) the WAV file for writing.
-    /// Safe to call multiple times; re-opens in append mode after a restart.
+    /// Open a new WAV for writing. Keep this writer open across stream replacements.
     public func open() throws {
         guard audioFile == nil else { return }
-        if FileManager.default.fileExists(atPath: fileURL.path) {
-            // Append to an existing partial file after a watchdog restart.
-            audioFile = try AVAudioFile(forWriting: fileURL,
-                                        settings: writeFormat.settings,
-                                        commonFormat: .pcmFormatFloat32,
-                                        interleaved: false)
-        } else {
-            audioFile = try AVAudioFile(forWriting: fileURL,
-                                        settings: writeFormat.settings,
-                                        commonFormat: .pcmFormatFloat32,
-                                        interleaved: false)
-        }
+        audioFile = try AVAudioFile(forWriting: fileURL,
+                                    settings: writeFormat.settings,
+                                    commonFormat: .pcmFormatFloat32,
+                                    interleaved: false)
     }
 
     /// Append a `CMSampleBuffer` from an `SCStream` audio callback.

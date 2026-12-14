@@ -22,6 +22,7 @@ public enum CaptureError: Error, Sendable {
     case sessionInUse
     case streamStalledUnrecoverable(detail: String?)
     case finalizationFailed(underlying: Error)
+    case captureAlreadySaved
 }
 
 // MARK: - Mutable bridge state
@@ -228,9 +229,17 @@ public actor SCStreamRecorder {
     /// Creates `raw-system.wav` and `raw-mic.wav` immediately so partial recordings
     /// survive a crash. Resolves the main display via `SCShareableContent`.
     public func start(session: Session, store: SessionStore) async throws {
+        try await begin(sessionID: session.id, store: store, resume: false)
+    }
+
+    public func resume(sessionID: String, store: SessionStore) async throws {
+        try await begin(sessionID: sessionID, store: store, resume: true)
+    }
+
+    private func begin(sessionID id: String, store: SessionStore, resume: Bool) async throws {
         guard captureLease == nil else { throw CaptureError.sessionInUse }
 
-        guard let lease = try CaptureLease(directory: store.directory(for: session.id)) else { throw CaptureError.sessionInUse }
+        guard let lease = try CaptureLease(directory: store.directory(for: id)) else { throw CaptureError.sessionInUse }
         captureLease = lease
         defer {
             if !isRecording, captureLease === lease {
@@ -238,47 +247,80 @@ public actor SCStreamRecorder {
                 writers.close()
                 acceptingStreamID = nil
                 bridge = nil
+                stream = nil
                 captureLease = nil
                 captureID = nil
                 sessionID = nil
                 self.store = nil
             }
         }
-        var active = try store.load(id: session.id)
-        active.captureStatus = .recording
-        try store.write(active)
+        var active = try store.load(id: id)
+        let systemName: String
+        let micName: String
+        if resume {
+            let part = try store.beginContinuation(active)
+            systemName = part.system
+            micName = part.mic
+        } else {
+            guard active.captureStatus == nil, active.completedStages.isEmpty, active.lastExport == nil else {
+                throw CaptureError.captureAlreadySaved
+            }
+            active.captureStatus = .recording
+            try store.write(active)
+            systemName = active.systemAudioFile
+            micName = active.micAudioFile
+        }
         restartFailures = 0
         firstStreamError = nil
         captureID = UUID()
         result = nil
         status = .recording
         nextRetry = .now
-        self.sessionID = session.id
+        self.sessionID = id
         self.store = store
 
-        let systemURL = store.artifactURL(for: session.id, named: session.systemAudioFile)
-        let micURL = store.artifactURL(for: session.id, named: session.micAudioFile)
+        let systemURL = store.artifactURL(for: id, named: systemName)
+        let micURL = store.artifactURL(for: id, named: micName)
+        do {
+            try await openStream(system: systemURL, mic: micURL)
+        } catch {
+            // Opening or starting the capture can fail after a continuation was staged.
+            // Settle it as interrupted, including any data received before the failure.
+            if resume || stream != nil {
+                let underlying = (error as? CaptureError) ?? .streamStartFailed(underlying: error)
+                try finalize(reason: underlying).get()
+            }
+            throw error
+        }
+        log.notice("capture started: session=\(id, privacy: .public)")
+    }
 
+    private func openStream(system systemURL: URL, mic micURL: URL) async throws {
         let sysWriter = AudioFileWriter(url: systemURL)
         let mWriter = AudioFileWriter(url: micURL)
         try sysWriter.open()
         try mWriter.open()
         writers.install(system: sysWriter, microphone: mWriter)
 
+        // Shareable-content discovery can take time. Anchor the audio immediately before
+        // starting the stream so startup latency doesn't become part of this recording.
+        let streamContent = try await captureFilter()
         let bridge = StreamBridge(recorder: self, writers: writers, origin: CMClock.hostTimeClock.time)
         self.bridge = bridge
         writers.activate(bridge.id)
         acceptingStreamID = bridge.id
 
-        let stream = try await buildStream(delegate: bridge)
+        let stream = buildStream(filter: streamContent, delegate: bridge)
 
         do {
             // Register a (discarded) screen output as well: the config carries a minimal
             // video track, and with no `.screen` consumer SCStream floods the log with
             // "stream output NOT found. Dropping frame" for every frame.
             try Self.addOutputs(to: stream, bridge: bridge)
+            self.stream = stream
             try await stream.startCapture()
         } catch {
+            // The caller handles the new continuation if ScreenCaptureKit started any writes.
             throw CaptureError.streamStartFailed(underlying: error)
         }
 
@@ -293,7 +335,6 @@ public actor SCStreamRecorder {
                                autoStop: autoStopOnQuiet, audioSource: audioSource)
         startWatchdog()
         startRouteListener()
-        log.notice("capture started: session=\(session.id, privacy: .public)")
     }
 
     /// Stop recording, flush WAVs, and mark the capture stage complete in `session.json`.
@@ -386,7 +427,7 @@ public actor SCStreamRecorder {
 
     // MARK: - Private helpers
 
-    private func buildStream(delegate: SCStreamDelegate? = nil) async throws -> SCStream {
+    private func captureFilter() async throws -> SCContentFilter {
         // Verify TCC permissions by attempting to list shareable content.
         let content: SCShareableContent
         do {
@@ -400,8 +441,10 @@ public actor SCStreamRecorder {
             throw CaptureError.noShareableDisplay
         }
 
-        let filter = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+        return SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
+    }
 
+    private func buildStream(filter: SCContentFilter, delegate: SCStreamDelegate) -> SCStream {
         let config = SCStreamConfiguration()
         // Audio capture (system output, e.g. Zoom/Teams/Meet).
         config.capturesAudio = true
@@ -507,8 +550,9 @@ public actor SCStreamRecorder {
         let replacement = StreamBridge(recorder: self, writers: writers, origin: origin)
         bridge = replacement
         do {
-            let newStream = try await buildStream(delegate: replacement)
+            let filter = try await captureFilter()
             guard isRecording, self.captureID == captureID else { return }
+            let newStream = buildStream(filter: filter, delegate: replacement)
             try Self.addOutputs(to: newStream, bridge: replacement)
             writers.activate(replacement.id)
             acceptingStreamID = replacement.id

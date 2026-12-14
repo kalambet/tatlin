@@ -80,19 +80,19 @@ struct MenuContentView: View {
             }
         }
 
-        if !model.resumableSessions.isEmpty {
-            Menu {
-                ForEach(model.resumableSessions.prefix(5), id: \.id) { session in
-                    Button {
-                        model.resume(session.id)
-                    } label: {
-                        Text("\(session.title) — \(Self.relativeDate(session.createdAt))")
+        if !model.unfinishedSessions.isEmpty {
+            Menu("Sessions", systemImage: "tray.full") {
+                ForEach(model.unfinishedSessions, id: \.id) { session in
+                    Menu("\(session.title) — \(session.createdAt.formatted(date: .abbreviated, time: .shortened))") {
+                        if session.canResumeRecording {
+                            Button("Resume") { model.resumeRecording(session.id) }
+                                .disabled(!model.canResume(session))
+                        }
+                        Button("Finalise") { model.finalise(session.id) }
+                            .disabled(!catalog.isReady)
                     }
                 }
-            } label: {
-                Label("Resume", systemImage: "arrow.clockwise")
             }
-            .disabled(model.isRecording || !catalog.isReady)
         }
 
         Divider()
@@ -129,12 +129,6 @@ struct MenuContentView: View {
         let message = model.processingMessage.map { "Processing: \($0)" } ?? "Processing…"
         let queued = model.processing.count - 1
         return queued > 0 ? "\(message)  (+\(queued) queued)" : message
-    }
-
-    private static func relativeDate(_ date: Date) -> String {
-        let f = RelativeDateTimeFormatter()
-        f.unitsStyle = .abbreviated
-        return f.localizedString(for: date, relativeTo: Date())
     }
 
     /// Open a note in Obsidian via its URL scheme; fall back to the default app handler if
